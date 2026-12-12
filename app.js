@@ -171,8 +171,11 @@ async function wgrajZdjecia(a, pliki) {
 // ---------- widoki ----------
 
 function szkielet(tresc) {
-  $('#app').innerHTML = `<header><div class="in"><b>🚗 Moje auta</b>
-    <a href="#/">Auta</a><a href="#/transport">Transport</a><a href="#/wyniki">Wyniki</a><a href="#/dodaj">+ Dodaj</a><a href="#/ustawienia">Ustawienia</a></div></header><main>${tresc}</main>`;
+  const h = location.hash.replace(/^#\/?/, '').split('/')[0];
+  const link = (adres, nazwa) => `<a href="#/${adres}" class="${h === adres ? 'on' : ''}">${nazwa}</a>`;
+  $('#app').innerHTML = `<header><div class="in"><a href="#/" class="logo">🚗 Moje auta</a>
+    <nav>${link('', 'Auta')}${link('transport', 'Transport')}${link('wyniki', 'Wyniki')}${link('ustawienia', 'Ustawienia')}</nav>
+    <a href="#/dodaj" class="btn main dodaj">+ Dodaj auto</a></div></header><main>${tresc}</main>`;
 }
 
 function widokLogowania(blad = '') {
@@ -193,13 +196,13 @@ function pozycjaZadania(z) {
   const a = z.a, kiedy = dniDo(z.t);
   const kl = kiedy < 0 ? 'bad' : kiedy <= 3 ? 'warn' : '';
   const termin = `<span class="badge ${kl}">${kiedy < 0 ? `${-kiedy} dni po terminie` : kiedy === 0 ? 'dziś' : `za ${kiedy} dni`} · ${data(z.t)}</span>`;
-  const auto = `<a href="#/auto/${a.id}">${esc(a.nazwa)}</a>`;
+  const auto = `<a href="#/auto/${a.id}">${esc(ladnaNazwa(a))}</a>`;
   if (z.typ === 'platnosc') {
     const waluty = Object.entries(z.czesci).map(([w, v]) => `${fmt(v)} ${WALUTA[w]}`).join(' + ');
-    return `<li>${termin} ${auto} <span class="muted">· ${GRUPY[z.grupa]}</span><span class="kw">${waluty}</span></li>`;
+    return `<li>${termin}<span class="co">${auto}<span class="muted">${GRUPY[z.grupa]}</span></span><span class="kw">${waluty}</span></li>`;
   }
-  if (z.typ === 'czesci') return `<li>${termin} ${auto} <span class="muted">· zamów części (${z.ile})</span></li>`;
-  return `<li>${termin} ${auto} <span class="muted">· przypływa do ${a.port_ue === 'ROTTERDAM' ? 'Rotterdamu' : 'Gdyni'}</span></li>`;
+  if (z.typ === 'czesci') return `<li>${termin}<span class="co">${auto}<span class="muted">zamów części (${z.ile})</span></span><span class="kw"></span></li>`;
+  return `<li>${termin}<span class="co">${auto}<span class="muted">przypływa do ${a.port_ue === 'ROTTERDAM' ? 'Rotterdamu' : 'Gdyni'}</span></span><span class="kw"></span></li>`;
 }
 
 async function widokListy() {
@@ -223,22 +226,25 @@ async function widokListy() {
   const auta = wszystkie.filter(a => S.filtr === 'wszystkie' ? true : S.filtr === 'aktywne' ? a.etap !== 'sprzedane' : a.etap === S.filtr);
   const ile = r => S.auta.filter(a => (a.rodzaj || 'firma') === r && a.etap !== 'sprzedane').length;
   szkielet(`
-    <div class="chips" style="margin-bottom:14px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę (${ile('firma')})</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów (${ile('klient')})</span></div>
-    <div class="grid" style="margin-bottom:14px">
-      <div class="stat"><div class="muted small">${kl ? 'Auta klientów w trakcie' : 'Auta w trakcie'}</div><div class="v">${aktywne.length}</div></div>
-      <div class="stat ${zalegle ? 'bad' : ''}"><div class="muted small">Zaległe płatności</div><div class="v">${fmt(zalegle)} zł</div></div>
-      <div class="stat warn"><div class="muted small">Do zapłaty w 7 dni</div><div class="v">${fmt(tydzien)} zł</div></div>
+    <div class="chips grupy"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę (${ile('firma')})</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów (${ile('klient')})</span></div>
+    <div class="sekcja">Płatności</div>
+    <div class="grid">
+      <div class="stat"><div class="et">${kl ? 'Auta klientów w trakcie' : 'Auta w trakcie'}</div><div class="v">${aktywne.length}</div></div>
+      <div class="stat ${zalegle ? 'bad' : 'ok'}"><div class="et">Zaległe płatności</div><div class="v">${fmt(zalegle)} zł</div></div>
+      <div class="stat ${tydzien ? 'warn' : 'ok'}"><div class="et">Do zapłaty w 7 dni</div><div class="v">${fmt(tydzien)} zł</div></div>
     </div>
-    <div class="grid" style="margin-bottom:14px" title="Auta w trakcie, same koszty (bez napraw)">
-      <div class="stat"><div class="muted small">Zapłacone do tej pory</div><div class="v">${fmt(pieniadze.zaplacone)} zł</div></div>
-      <div class="stat warn"><div class="muted small">Jeszcze do zapłaty</div><div class="v">${fmt(pieniadze.doZaplaty)} zł</div>
-        ${pieniadze.vatDoZaplaty ? `<div class="muted small">w tym VAT do odzyskania ${fmt(pieniadze.vatDoZaplaty)} zł</div>` : ''}</div>
-      <div class="stat"><div class="muted small">Razem potrzeba (bez napraw)</div><div class="v">${fmt(pieniadze.zaplacone + pieniadze.doZaplaty)} zł</div>
-        ${pieniadze.vat ? `<div class="muted small">w tym VAT do odzyskania ${fmt(pieniadze.vat)} zł</div>` : ''}</div>
+    <div class="sekcja">Pieniądze w autach w trakcie <span>bez napraw</span></div>
+    <div class="grid">
+      <div class="stat ok"><div class="et">Zapłacone do tej pory</div><div class="v">${fmt(pieniadze.zaplacone)} zł</div></div>
+      <div class="stat warn"><div class="et">Jeszcze do zapłaty</div><div class="v">${fmt(pieniadze.doZaplaty)} zł</div></div>
+      <div class="stat info"><div class="et">Razem potrzeba</div><div class="v">${fmt(pieniadze.zaplacone + pieniadze.doZaplaty)} zł</div></div>
+      ${kl ? '' : `<div class="stat"><div class="et">VAT do odzyskania</div><div class="v">${fmt(pieniadze.vat)} zł</div>
+        <div class="muted small">z tego jeszcze do zapłaty ${fmt(pieniadze.vatDoZaplaty)} zł</div></div>`}
     </div>
     ${bannerAtlantic()}
     <div class="box"><h2>Do zrobienia</h2>${zadania.length ? `<ul class="lista">${zadania.map(pozycjaZadania).join('')}</ul>` : '<p class="muted">Nic pilnego na najbliższe 2 tygodnie.</p>'}</div>
-    <div class="chips">${filtry.map(([k, n]) => `<span class="chip ${S.filtr === k ? 'on' : ''}" data-f="${k}">${esc(n)}</span>`).join('')}</div>
+    <div class="sekcja">Auta</div>
+    <div class="chips filtry">${filtry.map(([k, n]) => `<span class="chip ${S.filtr === k ? 'on' : ''}" data-f="${k}">${esc(n)}</span>`).join('')}</div>
     ${auta.length ? `<div class="karty">${auta.map(kartaAuta).join('')}</div>` : `<div class="box muted">Brak aut. Dodaj auto przyciskiem „Kupiłem” w panelu na stronie lotu Copart/IAAI albo przez <a href="#/dodaj">+ Dodaj</a>.</div>`}`);
   document.querySelectorAll('.chip[data-f]').forEach(c => c.onclick = () => { S.filtr = c.dataset.f; widokListy(); });
   document.querySelectorAll('.chip[data-r]').forEach(c => c.onclick = () => {
@@ -267,16 +273,19 @@ function bannerAtlantic() {
   return o.zle || stare ? `<div class="box" style="border-color:var(--warn)"><b>Atlantic Express:</b> ${esc(o.tekst)}${stare && !o.zle ? ' (ponad dobę temu – czy Chrome z rozszerzeniem działa?)' : ''}</div>` : '';
 }
 
+// kolor znaczka etapu: w drodze – niebieski, w Polsce / w naprawie – pomarańczowy, gotowe i sprzedane – zielony
+const KOLOR_ETAPU = { port_ue: 'warn', odprawione: 'warn', naprawa: 'warn', gotowe: 'ok', sprzedane: 'ok' };
+
 function kartaAuta(a) {
   const b = bilans(a);
   const eta = a.eta && nrEtapu(a.etap) < nrEtapu('port_ue') ? ` · ETA ${data(a.eta)}` : '';
-  const kl = a.etap === 'sprzedane' ? 'ok' : a.etap === 'gotowe' ? 'ok' : '';
+  const kl = KOLOR_ETAPU[a.etap] || '';
   return `<a class="karta" href="#/auto/${a.id}" data-id="${a.id}"><div class="foto"></div><div class="opis">
-    <div class="nazwa">${esc(a.nazwa)}</div>
+    <div class="nazwa">${esc(ladnaNazwa(a))}</div>
     <div><span class="badge ${kl}">${esc(NAZWA_ETAPU[a.etap] || a.etap)}</span> <span class="muted small">${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}${eta}</span></div>
-    ${dlaKlienta(a) ? `${a.klient ? `<div class="small">👤 ${esc(a.klient)}</div>` : ''}<div class="small">Koszty: <b>${fmt(b.zVat)} zł</b></div>`
-                    : `<div class="small">Koszt pod domem: <b>${fmt(b.zVat)} zł</b> brutto</div>${maNaprawe(a)
-                        ? `<div class="small">Naprawiony: <b>${fmt(b.zVat + b.naprawa.razem)} zł</b> brutto</div>` : ''}`}
+    ${dlaKlienta(a) ? `${a.klient ? `<div class="small">👤 ${esc(a.klient)}</div>` : ''}<div class="kwota"><span>Koszty</span><b>${fmt(b.zVat)} zł</b></div>`
+                    : `<div class="kwota"><span>Pod domem, brutto</span><b>${fmt(b.zVat)} zł</b></div>${maNaprawe(a)
+                        ? `<div class="kwota"><span>Naprawiony, brutto</span><b>${fmt(b.zVat + b.naprawa.razem)} zł</b></div>` : ''}`}
     ${b.marza != null ? `<div class="small">${dlaKlienta(a) ? 'Klient płaci' : 'Sprzedaż'} ${fmt(a.cena_sprzedazy)} zł · ${dlaKlienta(a) ? 'zysk' : 'marża'} <b class="${b.marza >= 0 ? 'plus' : 'minus'}">${fmt(b.marza)} zł</b></div>` : ''}
   </div></a>`;
 }
@@ -319,7 +328,7 @@ async function widokTransportu() {
     return `<div class="tr-wiersz" data-id="${a.id}">
       <a class="tr-foto" href="#/auto/${a.id}"></a>
       <div class="tr-dane">
-        <a href="#/auto/${a.id}" class="nazwa">${esc(a.nazwa)}</a> ${dlaKlienta(a) ? `<span class="badge">👤 ${esc(a.klient || 'klient')}</span>` : ''}
+        <a href="#/auto/${a.id}" class="nazwa">${esc(ladnaNazwa(a))}</a> ${dlaKlienta(a) ? `<span class="badge">👤 ${esc(a.klient || 'klient')}</span>` : ''}
         <div class="muted small">${a.vin ? `VIN ${esc(a.vin)}` : ''}${a.lot ? ` · lot ${esc(a.lot)}` : ''}${at.nr ? ` · zam. ${esc(at.nr)}` : ''}</div>
         <div class="small">${esc(a.placowka || '')}${a.port_usa ? ` → ${esc(a.port_usa)}` : ''} → <b>${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}</b></div>
         <div class="small">${nr ? `📦 ${arm ? `<a href="${esc(ARMATORZY[arm].url(encodeURIComponent(nr)))}" target="_blank" rel="noopener">${esc(nr)}</a> · ${esc(arm)}` : esc(nr)}` : '<span class="muted">📦 brak kontenera</span>'}${at.statek ? ` · 🚢 ${esc(at.statek)}` : ''}</div>
@@ -372,7 +381,7 @@ function widokWynikow() {
     </div>
     <div class="box"><h2>Sprzedane auta</h2>${sprzedane.length ? `<div class="tab"><table>
       <tr><th>Auto</th><th>Zakup</th><th>Sprzedaż</th><th class="n">Dni</th><th class="n">Koszt${kl ? '' : ' netto'}</th><th class="n">${kl ? 'Klient zapłacił' : 'Sprzedaż brutto'}</th><th class="n">${kl ? 'Zysk' : 'Marża'}</th><th class="n">%</th></tr>
-      ${sprzedane.map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(x.a.nazwa)}</a></td><td>${data(x.a.data_zakupu)}</td><td>${data(x.a.data_sprzedazy) || '<span class="muted">brak daty</span>'}</td>
+      ${sprzedane.map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(ladnaNazwa(x.a))}</a></td><td>${data(x.a.data_zakupu)}</td><td>${data(x.a.data_sprzedazy) || '<span class="muted">brak daty</span>'}</td>
         <td class="n">${x.dni ?? ''}</td><td class="n">${fmt(x.b.razemNetto)}</td><td class="n">${x.a.cena_sprzedazy ? fmt(x.a.cena_sprzedazy) : '—'}</td>
         <td class="n ${x.b.marza >= 0 ? 'plus' : 'minus'}">${x.b.marza != null ? fmt(x.b.marza) : '—'}</td><td class="n">${x.proc != null ? fmt(x.proc, 1) : ''}</td></tr>`).join('')}
     </table></div>` : '<p class="muted small">Jeszcze nic nie sprzedano. Auto trafia tu po ustawieniu etapu „Sprzedane” (z ceną i datą sprzedaży).</p>'}</div>
@@ -380,7 +389,7 @@ function widokWynikow() {
       ${Object.entries(mies).sort((x, y) => y[0].localeCompare(x[0])).map(([m, v]) => `<tr><td>${nazwaMies(m)}</td><td class="n">${v.ile}</td><td class="n ${v.zysk >= 0 ? 'plus' : 'minus'}">${fmt(v.zysk)}</td></tr>`).join('')}</table></div></div>` : ''}
     <div class="box"><h2>Auta w trakcie</h2>${wTrakcie.length ? `<div class="tab"><table>
       <tr><th>Auto</th><th>Etap</th><th class="n">Dni od zakupu</th><th class="n">Zapłacono</th><th class="n">Pełny koszt${kl ? '' : ' z naprawą'}</th></tr>
-      ${wTrakcie.sort((x, y) => y.dni - x.dni).map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(x.a.nazwa)}</a></td><td>${esc(NAZWA_ETAPU[x.a.etap] || x.a.etap)}</td>
+      ${wTrakcie.sort((x, y) => y.dni - x.dni).map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(ladnaNazwa(x.a))}</a></td><td>${esc(NAZWA_ETAPU[x.a.etap] || x.a.etap)}</td>
         <td class="n">${x.dni}</td><td class="n">${fmt(x.b.zaplacono)}</td><td class="n">${fmt(x.b.zVat + x.b.naprawa.razem)}</td></tr>`).join('')}
     </table></div>` : '<p class="muted small">Brak.</p>'}</div>`);
   document.querySelectorAll('.chip[data-r]').forEach(c => c.onclick = () => {
@@ -408,7 +417,7 @@ function widokAuta(id) {
     <div class="box glowa">
       <div class="foto" id="glFoto"></div>
       <div>
-        <h2 style="font-size:20px">${esc(a.nazwa)}</h2>
+        <h2 class="tytul-auta">${esc(ladnaNazwa(a))}</h2>
         <div class="muted small">${a.vin ? `VIN ${esc(a.vin)} · ` : ''}${a.lot ? `${esc((a.aukcja || '').toUpperCase())} lot ${esc(a.lot)} · ` : ''}kupione ${data(a.data_zakupu)}${a.link ? ` · <a href="${esc(a.link)}" target="_blank" rel="noopener">strona aukcji ↗</a>` : ''}</div>
         <div class="pola" style="margin-top:10px">
           <div><label>Etap</label><select data-a="etap">${ETAPY.map(([k, n]) => `<option value="${k}" ${a.etap === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
@@ -737,6 +746,7 @@ const USZKODZENIA = [[/ALL OVER/, 'uszkodzenia wielu stron'], [/LEFT FRONT|FRONT
   [/NORMAL WEAR/, 'normalne zużycie']];
 const STANY_AUTA = [[/RUN.*DRIVE|DRIVE/, 'odpala i jedzie'], [/STATIONARY|NOT START|NO START/, 'nie odpala'], [/START/, 'odpala']];
 const tlumacz = (tekst, slownik) => { const t = String(tekst || '').toUpperCase(); const z = slownik.find(([w]) => w.test(t)); return z ? z[1] : ''; };
+const ladnaNazwa = a => `${a.rok || (/^\d{4}/.exec(a.nazwa) || [''])[0]} ${nazwaAuta(a)}`.trim();
 const nazwaAuta = a => a.nazwa.replace(/^\d{4}\s+/, '').split(/\s+/)
   .map(w => w.length <= 3 && /^[A-Z0-9-]+$/.test(w) ? w : w.split('-').map(c => c.charAt(0) + c.slice(1).toLowerCase()).join('-')).join(' ');
 
