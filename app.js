@@ -438,7 +438,7 @@ function widokAuta(id) {
       ${pole('data_zaladunku', 'Data załadunku', 'date')}${pole('eta', 'Przypłynięcie (ETA)', 'date')}
       </div><div id="sledz" class="small" style="margin-top:8px"></div></div>
     <div class="box"><h2>Koszty</h2><div class="tab" id="koszty"></div>
-      <div class="row" style="margin-top:8px"><button id="dodajKoszt">+ Dodaj koszt</button>
+      <div class="row" style="margin-top:8px"><select id="grupaKosztu" style="width:auto" title="Do której grupy dodać koszt">${Object.entries(GRUPY).map(([x, n]) => `<option value="${x}" ${x === 'inne' ? 'selected' : ''}>${n}</option>`).join('')}</select><button id="dodajKoszt">+ Dodaj koszt</button>
       <span class="muted small">Kurs: 1 $ = <input data-a="kurs_usd" type="number" step="0.0001" value="${esc(a.kurs_usd ?? '')}" style="width:90px;display:inline-block"> zł · 1 € = <input data-a="kurs_eur" type="number" step="0.0001" value="${esc(a.kurs_eur ?? '')}" style="width:90px;display:inline-block"> zł${a.dane && a.dane.kurs_z_dnia ? ` · NBP z ${data(a.dane.kurs_z_dnia)} (dzień zakupu) + 2 gr` : ''}</span></div></div>
     <div class="box" style="${dlaKlienta(a) ? 'display:none' : ''}"><h2>Części i naprawa</h2><div class="tab" id="czesci"></div>
       <div class="row" style="margin-top:8px">
@@ -484,7 +484,7 @@ function widokAuta(id) {
   };
   $('#oferta').onclick = () => oknoOferty(a);
   $('#dodajKoszt').onclick = async () => {
-    const k = await sprawdz(sb.from('koszty').insert({ auto_id: a.id, grupa: 'inne', nazwa: 'Nowy koszt', waluta: 'PLN', plan: 0, kolejnosc: kosztyAuta(a.id).length + 100 }).select().single());
+    const k = await sprawdz(sb.from('koszty').insert({ auto_id: a.id, grupa: $('#grupaKosztu').value, nazwa: 'Nowy koszt', waluta: 'PLN', plan: 0, kolejnosc: kosztyAuta(a.id).length + 100 }).select().single());
     S.koszty.push(k); odswiezAuto(a);
   };
   $('#dodajCzesc').onclick = async () => {
@@ -593,7 +593,7 @@ function wierszScalony(a, sc, w) {
   const zFaktury = w.some(k => k.faktycznie != null);
   return `<tr class="${wszystkieZaplacone ? 'zaplacone' : ''}" data-scal="${sc.klucz}">
     <td><button class="mini" data-rozwin title="${otwarte ? 'Zwiń' : 'Pokaż szczegóły'}">${otwarte ? '▾' : '▸'}</button> ${sc.nazwa} <span class="muted small">(${w.length})</span></td>
-    <td class="n">${jednaWaluta ? fmt(w.reduce((s, k) => s + Number(k.plan || 0), 0), 2) : '—'}</td>
+    <td class="n">${jednaWaluta ? fmt(w.filter(k => !k.zewn).reduce((s, k) => s + Number(k.plan || 0), 0), 2) : '—'}</td>
     <td class="n">${zFaktury && jednaWaluta ? fmt(w.reduce((s, k) => s + Number(kwota(k) || 0), 0), 2) : '—'}</td>
     <td>${jednaWaluta ? waluty[0] : 'różne'}</td>
     <td class="n">${fmt(w.reduce((s, k) => s + wPln(k, a), 0))}</td>
@@ -628,7 +628,7 @@ function rysujKoszty(a) {
         <td><input data-p="termin" type="date" value="${esc(k.termin || '')}" style="${po ? 'color:var(--bad)' : ''}">${!k.termin && t ? `<div class="muted small" style="${po ? 'color:var(--bad)' : ''}">${opisTerminu(k)}: ${data(t)}</div>`
           : !k.termin && !k.zaplacono && ['transport', 'odprawa'].includes(k.grupa) ? `<div class="muted small">${k.grupa === 'transport' ? 'termin po wpisaniu daty załadunku' : 'termin po wpisaniu ETA'}</div>` : ''}</td>
         <td><label style="margin:0;white-space:nowrap;color:var(--text)"><input data-p="zaplacono" type="checkbox" ${k.zaplacono ? 'checked' : ''}> ${k.zaplacono ? data(k.zaplacono) : ''}</label></td>
-        <td><select data-p="grupa" title="Grupa">${Object.entries(GRUPY).map(([x, n]) => `<option value="${x}" ${k.grupa === x ? 'selected' : ''}>${n}</option>`).join('')}</select>
+        <td>
           <button class="mini bad" data-usun title="Usuń pozycję">✕</button></td></tr>`;
     }
   }
