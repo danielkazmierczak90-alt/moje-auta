@@ -209,7 +209,16 @@ async function widokListy() {
   const platnosci = zadania.filter(z => z.typ === 'platnosc');
   const zalegle = platnosci.filter(z => dniDo(z.t) < 0).reduce((s, z) => s + z.pln, 0);
   const tydzien = platnosci.filter(z => dniDo(z.t) >= 0 && dniDo(z.t) <= 7).reduce((s, z) => s + z.pln, 0);
-  const zamrozone = aktywne.reduce((s, a) => s + bilans(a).zaplacono, 0);
+  // pieniądze na auta w trakcie (same koszty, bez napraw): zapłacone, jeszcze do zapłaty (wszystkie niezapłacone pozycje
+  // bez względu na termin), razem; VAT do odliczenia osobno, bo wraca później
+  const pieniadze = aktywne.reduce((s, a) => {
+    for (const k of kosztyAuta(a.id)) {
+      const v = wPln(k, a);
+      if (k.zaplacono) s.zaplacone += v; else { s.doZaplaty += v; if (k.vat) s.vatDoZaplaty += v; }
+      if (k.vat) s.vat += v;
+    }
+    return s;
+  }, { zaplacone: 0, doZaplaty: 0, vat: 0, vatDoZaplaty: 0 });
   const filtry = [['aktywne', 'W trakcie'], ...ETAPY, ['wszystkie', 'Wszystkie']];
   const auta = wszystkie.filter(a => S.filtr === 'wszystkie' ? true : S.filtr === 'aktywne' ? a.etap !== 'sprzedane' : a.etap === S.filtr);
   const ile = r => S.auta.filter(a => (a.rodzaj || 'firma') === r && a.etap !== 'sprzedane').length;
@@ -219,7 +228,13 @@ async function widokListy() {
       <div class="stat"><div class="muted small">${kl ? 'Auta klientów w trakcie' : 'Auta w trakcie'}</div><div class="v">${aktywne.length}</div></div>
       <div class="stat ${zalegle ? 'bad' : ''}"><div class="muted small">Zaległe płatności</div><div class="v">${fmt(zalegle)} zł</div></div>
       <div class="stat warn"><div class="muted small">Do zapłaty w 7 dni</div><div class="v">${fmt(tydzien)} zł</div></div>
-      <div class="stat"><div class="muted small">Zapłacone za auta w trakcie</div><div class="v">${fmt(zamrozone)} zł</div></div>
+    </div>
+    <div class="grid" style="margin-bottom:14px" title="Auta w trakcie, same koszty (bez napraw)">
+      <div class="stat"><div class="muted small">Zapłacone do tej pory</div><div class="v">${fmt(pieniadze.zaplacone)} zł</div></div>
+      <div class="stat warn"><div class="muted small">Jeszcze do zapłaty</div><div class="v">${fmt(pieniadze.doZaplaty)} zł</div>
+        ${pieniadze.vatDoZaplaty ? `<div class="muted small">w tym VAT do odzyskania ${fmt(pieniadze.vatDoZaplaty)} zł</div>` : ''}</div>
+      <div class="stat"><div class="muted small">Razem potrzeba (bez napraw)</div><div class="v">${fmt(pieniadze.zaplacone + pieniadze.doZaplaty)} zł</div>
+        ${pieniadze.vat ? `<div class="muted small">w tym VAT do odzyskania ${fmt(pieniadze.vat)} zł</div>` : ''}</div>
     </div>
     ${bannerAtlantic()}
     <div class="box"><h2>Do zrobienia</h2>${zadania.length ? `<ul class="lista">${zadania.map(pozycjaZadania).join('')}</ul>` : '<p class="muted">Nic pilnego na najbliższe 2 tygodnie.</p>'}</div>
