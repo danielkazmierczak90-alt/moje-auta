@@ -117,3 +117,25 @@ insert into storage.buckets (id, name, public) values ('zdjecia', 'zdjecia', fal
 drop policy if exists zdjecia_tylko_my on storage.objects;
 create policy zdjecia_tylko_my on storage.objects for all to authenticated
   using (bucket_id = 'zdjecia' and public.ma_dostep()) with check (bucket_id = 'zdjecia' and public.ma_dostep());
+
+-- dokumenty auta (PDF, zdjęcia dokumentów): faktura z aukcji, title, faktura transportu, odprawa, tłumaczenie, przegląd…
+create table if not exists public.dokumenty (
+  id uuid primary key default gen_random_uuid(),
+  auto_id uuid not null references public.auta on delete cascade,
+  rodzaj text not null default 'inne',
+  nazwa text not null,
+  sciezka text not null,
+  typ text,
+  rozmiar int,
+  utworzono timestamptz not null default now()
+);
+create index if not exists dokumenty_auto on public.dokumenty (auto_id);
+alter table public.dokumenty enable row level security;
+drop policy if exists tylko_my on public.dokumenty;
+create policy tylko_my on public.dokumenty for all to authenticated using (public.ma_dostep()) with check (public.ma_dostep());
+revoke all on public.dokumenty from anon;
+grant select, insert, update, delete on public.dokumenty to authenticated;
+insert into storage.buckets (id, name, public) values ('dokumenty', 'dokumenty', false) on conflict (id) do nothing;
+drop policy if exists dokumenty_tylko_my on storage.objects;
+create policy dokumenty_tylko_my on storage.objects for all to authenticated
+  using (bucket_id = 'dokumenty' and public.ma_dostep()) with check (bucket_id = 'dokumenty' and public.ma_dostep());

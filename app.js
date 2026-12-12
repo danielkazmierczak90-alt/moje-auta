@@ -58,20 +58,22 @@ const dlaKlienta = a => a.rodzaj === 'klient';
 const autaRodzaju = () => S.auta.filter(a => (a.rodzaj || 'firma') === S.rodzaj);
 
 async function wczytaj() {
-  const [auta, koszty, czesci, zdjecia, cennik, ust] = await Promise.all([
+  const [auta, koszty, czesci, zdjecia, cennik, ust, dokumenty] = await Promise.all([
     sprawdz(sb.from('auta').select('*').order('data_zakupu', { ascending: false })),
     sprawdz(sb.from('koszty').select('*').order('kolejnosc')),
     sprawdz(sb.from('czesci').select('*').order('kolejnosc')),
     sprawdz(sb.from('zdjecia').select('*').order('kolejnosc').order('utworzono')),
     sprawdz(sb.from('cennik_czesci').select('*').order('kolejnosc')),
     sprawdz(sb.from('ustawienia').select('*')),
+    sprawdz(sb.from('dokumenty').select('*').order('utworzono')),
   ]);
-  Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
+  Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, dokumenty, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
 }
 
 const kosztyAuta = id => S.koszty.filter(k => k.auto_id === id);
 const czesciAuta = id => S.czesci.filter(c => c.auto_id === id);
 const zdjeciaAuta = id => S.zdjecia.filter(z => z.auto_id === id);
+const dokumentyAuta = id => (S.dokumenty || []).filter(d => d.auto_id === id);
 const kwota = k => k.faktycznie ?? k.plan;
 function wPln(k, a) {
   const v = Number(kwota(k)) || 0;
@@ -170,7 +172,7 @@ async function wgrajZdjecia(a, pliki) {
 
 function szkielet(tresc) {
   $('#app').innerHTML = `<header><div class="in"><b>🚗 Moje auta</b>
-    <a href="#/">Auta</a><a href="#/transport">Transport</a><a href="#/dodaj">+ Dodaj</a><a href="#/ustawienia">Ustawienia</a></div></header><main>${tresc}</main>`;
+    <a href="#/">Auta</a><a href="#/transport">Transport</a><a href="#/wyniki">Wyniki</a><a href="#/dodaj">+ Dodaj</a><a href="#/ustawienia">Ustawienia</a></div></header><main>${tresc}</main>`;
 }
 
 function widokLogowania(blad = '') {
@@ -322,6 +324,57 @@ async function widokTransportu() {
   pierwsze.forEach((z, i) => { const el = document.querySelector(`.tr-wiersz[data-id="${z.auto_id}"] .tr-foto`); if (el) el.style.backgroundImage = `url("${urle[i]}")`; });
 }
 
+// ---------- wyniki: sprzedane auta, marże, czas od zakupu do sprzedaży, pieniądze w autach w trakcie ----------
+
+function widokWynikow() {
+  const kl = S.rodzaj === 'klient', auta = autaRodzaju();
+  const sprzedane = auta.filter(a => a.etap === 'sprzedane').map(a => {
+    const b = bilans(a);
+    return { a, b, dni: a.data_sprzedazy ? Math.round((new Date(a.data_sprzedazy) - new Date(a.data_zakupu)) / 86400000) : null,
+             proc: b.marza != null && b.razemNetto ? b.marza / b.razemNetto * 100 : null };
+  }).sort((x, y) => (y.a.data_sprzedazy || '').localeCompare(x.a.data_sprzedazy || ''));
+  const wTrakcie = auta.filter(a => a.etap !== 'sprzedane').map(a => ({ a, b: bilans(a), dni: -dniDo(a.data_zakupu) }));
+  const zMarza = sprzedane.filter(x => x.b.marza != null), zDniami = sprzedane.filter(x => x.dni != null);
+  const suma = zMarza.reduce((s, x) => s + x.b.marza, 0);
+  const srednia = (l, f) => l.length ? l.reduce((s, x) => s + f(x), 0) / l.length : null;
+  const sr = srednia(zMarza, x => x.b.marza), srProc = srednia(zMarza.filter(x => x.proc != null), x => x.proc), srDni = srednia(zDniami, x => x.dni);
+  const mies = {};  // sprzedaż po miesiącach
+  for (const x of zMarza) { const m = (x.a.data_sprzedazy || '').slice(0, 7) || 'bez daty'; (mies[m] ||= { ile: 0, zysk: 0 }); mies[m].ile++; mies[m].zysk += x.b.marza; }
+  const kafel = (t, v, k = '') => `<div class="stat"><div class="muted small">${t}</div><div class="v ${k}">${v}</div></div>`;
+  const nazwaMies = m => m === 'bez daty' ? m : new Date(m + '-15').toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' });
+  const zl = v => v == null ? '—' : fmt(v) + ' zł';
+  szkielet(`
+    <div class="chips" style="margin-bottom:14px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów</span></div>
+    <div class="grid" style="margin-bottom:14px">
+      ${kafel('Sprzedanych aut', sprzedane.length)}
+      ${kafel(kl ? 'Zysk razem' : 'Marża netto razem', zl(zMarza.length ? suma : null), suma >= 0 ? 'plus' : 'minus')}
+      ${kafel(kl ? 'Średni zysk na aucie' : 'Średnia marża na aucie', zl(sr))}
+      ${kafel('Średnia marża %', srProc == null ? '—' : fmt(srProc, 1) + ' %')}
+      ${kafel('Średnio od zakupu do sprzedaży', srDni == null ? '—' : fmt(srDni) + ' dni')}
+      ${kafel('Auta w trakcie', wTrakcie.length)}
+      ${kafel('Zapłacone za auta w trakcie', zl(wTrakcie.reduce((s, x) => s + x.b.zaplacono, 0)))}
+      ${kafel('Pełny koszt aut w trakcie', zl(wTrakcie.reduce((s, x) => s + x.b.zVat + x.b.naprawa.razem, 0)))}
+    </div>
+    <div class="box"><h2>Sprzedane auta</h2>${sprzedane.length ? `<div class="tab"><table>
+      <tr><th>Auto</th><th>Zakup</th><th>Sprzedaż</th><th class="n">Dni</th><th class="n">Koszt${kl ? '' : ' netto'}</th><th class="n">${kl ? 'Klient zapłacił' : 'Sprzedaż brutto'}</th><th class="n">${kl ? 'Zysk' : 'Marża'}</th><th class="n">%</th></tr>
+      ${sprzedane.map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(x.a.nazwa)}</a></td><td>${data(x.a.data_zakupu)}</td><td>${data(x.a.data_sprzedazy) || '<span class="muted">brak daty</span>'}</td>
+        <td class="n">${x.dni ?? ''}</td><td class="n">${fmt(x.b.razemNetto)}</td><td class="n">${x.a.cena_sprzedazy ? fmt(x.a.cena_sprzedazy) : '—'}</td>
+        <td class="n ${x.b.marza >= 0 ? 'plus' : 'minus'}">${x.b.marza != null ? fmt(x.b.marza) : '—'}</td><td class="n">${x.proc != null ? fmt(x.proc, 1) : ''}</td></tr>`).join('')}
+    </table></div>` : '<p class="muted small">Jeszcze nic nie sprzedano. Auto trafia tu po ustawieniu etapu „Sprzedane” (z ceną i datą sprzedaży).</p>'}</div>
+    ${Object.keys(mies).length ? `<div class="box"><h2>Po miesiącach</h2><div class="tab"><table><tr><th>Miesiąc</th><th class="n">Aut</th><th class="n">${kl ? 'Zysk' : 'Marża'}</th></tr>
+      ${Object.entries(mies).sort((x, y) => y[0].localeCompare(x[0])).map(([m, v]) => `<tr><td>${nazwaMies(m)}</td><td class="n">${v.ile}</td><td class="n ${v.zysk >= 0 ? 'plus' : 'minus'}">${fmt(v.zysk)}</td></tr>`).join('')}</table></div></div>` : ''}
+    <div class="box"><h2>Auta w trakcie</h2>${wTrakcie.length ? `<div class="tab"><table>
+      <tr><th>Auto</th><th>Etap</th><th class="n">Dni od zakupu</th><th class="n">Zapłacono</th><th class="n">Pełny koszt${kl ? '' : ' z naprawą'}</th></tr>
+      ${wTrakcie.sort((x, y) => y.dni - x.dni).map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(x.a.nazwa)}</a></td><td>${esc(NAZWA_ETAPU[x.a.etap] || x.a.etap)}</td>
+        <td class="n">${x.dni}</td><td class="n">${fmt(x.b.zaplacono)}</td><td class="n">${fmt(x.b.zVat + x.b.naprawa.razem)}</td></tr>`).join('')}
+    </table></div>` : '<p class="muted small">Brak.</p>'}</div>`);
+  document.querySelectorAll('.chip[data-r]').forEach(c => c.onclick = () => {
+    S.rodzaj = c.dataset.r;
+    try { localStorage.setItem('rodzaj', S.rodzaj); } catch {}
+    widokWynikow();
+  });
+}
+
 // ---------- auto ----------
 
 async function zapiszAuto(a, zmiany) {
@@ -348,7 +401,7 @@ function widokAuta(id) {
           <div><label>Kupione</label><select data-a="rodzaj"><option value="firma">na firmę</option><option value="klient" ${dlaKlienta(a) ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
           ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
         </div>
-        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Oferta dla klienta</button><button class="bad" id="usun">Usuń auto</button></div>
+        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button class="bad" id="usun">Usuń auto</button></div>
       </div>
     </div>
     <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
@@ -374,6 +427,10 @@ function widokAuta(id) {
     <div class="box"><h2>Zdjęcia</h2><div class="zdjecia" id="zdjecia"></div>
       <div class="row" style="margin-top:10px"><label class="btn" style="margin:0;color:var(--text);font-size:15px">+ Dodaj zdjęcia<input id="pliki" type="file" accept="image/*" multiple hidden></label>
       <span class="muted small">⭐ = zdjęcie idzie do oferty dla klienta. Pierwsze zdjęcie jest główne.</span></div></div>
+    <div class="box"><h2>Dokumenty</h2><div id="dokStan" class="chips" style="margin-bottom:8px"></div><div class="tab" id="dokumenty"></div>
+      <div class="row" style="margin-top:10px"><select id="dokRodzaj" style="width:auto">${Object.entries(RODZAJE_DOK).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select>
+      <label class="btn" style="margin:0;color:var(--text);font-size:15px">+ Dodaj dokument<input id="dokPliki" type="file" accept="application/pdf,image/*,.doc,.docx,.xls,.xlsx" multiple hidden></label>
+      <span class="muted small">PDF albo zdjęcie dokumentu (np. z telefonu).</span></div></div>
     <div class="box"><h2>Dane auta</h2><div class="pola">
       ${pole('nazwa', 'Nazwa')}${pole('vin', 'VIN')}${pole('rok', 'Rocznik', 'number')}${pole('przebieg_km', 'Przebieg (km)', 'number')}
       ${pole('uszkodzenie', 'Uszkodzenie')}${pole('stan_auta', 'Stan (odpala / jeździ)')}${pole('placowka', 'Placówka w USA')}${pole('port_usa', 'Port w USA')}
@@ -394,8 +451,9 @@ function widokAuta(id) {
   });
   $('#usun').onclick = async () => {
     if (!confirm(`Usunąć „${a.nazwa}” razem z kosztami, częściami i zdjęciami? Tego nie da się cofnąć.`)) return;
-    const sciezki = zdjeciaAuta(a.id).map(z => z.sciezka);
+    const sciezki = zdjeciaAuta(a.id).map(z => z.sciezka), dok = dokumentyAuta(a.id).map(d => d.sciezka);
     if (sciezki.length) await sb.storage.from('zdjecia').remove(sciezki);
+    if (dok.length) await sb.storage.from('dokumenty').remove(dok);
     await sprawdz(sb.from('auta').delete().eq('id', a.id));
     S.auta = S.auta.filter(x => x !== a);
     location.hash = '#/';
@@ -414,8 +472,58 @@ function widokAuta(id) {
   };
   $('#dodajZestaw').onclick = () => dodajCzesci(a, S.cennik.filter(c => c.zestaw).map(c => ({ nazwa: c.nazwa, cena: c.cena, zestaw: true })));
   $('#pliki').onchange = async e => { await wgrajZdjecia(a, e.target.files); e.target.value = ''; rysujZdjecia(a); };
+  $('#dokPliki').onchange = async e => { await wgrajDokumenty(a, e.target.files, $('#dokRodzaj').value); e.target.value = ''; rysujDokumenty(a); };
   odswiezAuto(a);
   rysujZdjecia(a);
+  rysujDokumenty(a);
+}
+
+// ---------- dokumenty auta (prywatny kubeł „dokumenty”) ----------
+
+const RODZAJE_DOK = { faktura_aukcja: 'Faktura z aukcji / dilera', title: 'Title', faktura_transport: 'Faktura za transport',
+  odprawa: 'Odprawa / SAD', akcyza: 'Akcyza', tlumaczenie: 'Tłumaczenia', przeglad: 'Przegląd', faktura_naprawa: 'Faktury za naprawę',
+  sprzedaz: 'Sprzedaż (faktura, umowa)', inne: 'Inne' };
+// lista kontrolna: czego zwykle trzeba do rejestracji (auta klienta: tylko do odprawy)
+const WYMAGANE_DOK = a => dlaKlienta(a) ? ['faktura_aukcja', 'title', 'faktura_transport']
+  : ['faktura_aukcja', 'title', 'faktura_transport', 'odprawa', 'akcyza', 'tlumaczenie', 'przeglad'];
+
+async function wgrajDokumenty(a, pliki, rodzaj) {
+  for (const [i, plik] of [...pliki].entries()) {
+    info(`Wgrywam dokument ${i + 1} z ${pliki.length}…`);
+    const bezpieczna = plik.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_').slice(-80);
+    const sciezka = `${a.id}/${crypto.randomUUID()}-${bezpieczna}`;
+    const { error } = await sb.storage.from('dokumenty').upload(sciezka, plik, { contentType: plik.type || 'application/octet-stream' });
+    if (error) { info('Błąd dokumentu: ' + error.message); continue; }
+    S.dokumenty.push(await sprawdz(sb.from('dokumenty').insert({ auto_id: a.id, rodzaj, nazwa: plik.name, sciezka, typ: plik.type, rozmiar: plik.size }).select().single()));
+  }
+  info('Dokumenty wgrane');
+}
+
+function rysujDokumenty(a) {
+  const lista = dokumentyAuta(a.id), mamy = new Set(lista.map(d => d.rodzaj));
+  $('#dokStan').innerHTML = WYMAGANE_DOK(a).map(r => `<span class="badge ${mamy.has(r) ? 'ok' : ''}">${mamy.has(r) ? '✓' : '○'} ${RODZAJE_DOK[r]}</span>`).join('');
+  $('#dokumenty').innerHTML = lista.length ? `<table><tr><th>Rodzaj</th><th>Plik</th><th class="n">Rozmiar</th><th>Dodano</th><th></th></tr>
+    ${lista.map(d => `<tr data-d="${d.id}"><td><select data-p="rodzaj">${Object.entries(RODZAJE_DOK).map(([k, n]) => `<option value="${k}" ${d.rodzaj === k ? 'selected' : ''}>${n}</option>`).join('')}</select></td>
+      <td><a href="#" data-otworz>${esc(d.nazwa)}</a></td><td class="n">${d.rozmiar ? fmt(d.rozmiar / 1024) + ' KB' : ''}</td>
+      <td>${data(d.utworzono.slice(0, 10))}</td><td><button class="mini bad" data-usun title="Usuń dokument">✕</button></td></tr>`).join('')}</table>`
+    : '<p class="muted small">Brak dokumentów.</p>';
+  $('#dokumenty').querySelectorAll('tr[data-d]').forEach(tr => {
+    const d = S.dokumenty.find(x => x.id === tr.dataset.d);
+    tr.querySelector('[data-otworz]').onclick = async e => {
+      e.preventDefault();
+      const okno = window.open('', '_blank');  // otwarte od razu (blokada wyskakujących okien), adres po podpisaniu
+      const { data: u, error } = await sb.storage.from('dokumenty').createSignedUrl(d.sciezka, 600);
+      if (error || !u) { if (okno) okno.close(); info('Nie udało się otworzyć dokumentu'); return; }
+      if (okno) okno.location = u.signedUrl; else location.href = u.signedUrl;
+    };
+    tr.querySelector('[data-p]').onchange = async e => { d.rodzaj = e.target.value; await sprawdz(sb.from('dokumenty').update({ rodzaj: d.rodzaj }).eq('id', d.id)); rysujDokumenty(a); };
+    tr.querySelector('[data-usun]').onclick = async () => {
+      if (!confirm(`Usunąć dokument „${d.nazwa}”?`)) return;
+      await sb.storage.from('dokumenty').remove([d.sciezka]);
+      await sprawdz(sb.from('dokumenty').delete().eq('id', d.id));
+      S.dokumenty = S.dokumenty.filter(x => x !== d); rysujDokumenty(a);
+    };
+  });
 }
 
 async function dodajCzesci(a, lista) {
@@ -605,24 +713,46 @@ const oknoZdjecia = url => okno(`<img src="${esc(url)}" alt="">`);
 
 // ---------- oferta dla klienta (bez żadnych kosztów zakupu) ----------
 
+// Post na Facebooka wg szablonu „Fordy z USA” (skill fb-oferta), dla auta z własnego stanu: zamiast licytacji – dostępność.
+// Bez kosztów zakupu. Nazwa normalną wielkością liter (krótkie oznaczenia wersji jak ST, SEL, GT zostają wielkie).
+const USZKODZENIA = [[/ALL OVER/, 'uszkodzenia wielu stron'], [/LEFT FRONT|FRONT LEFT/, 'lewy przód'], [/RIGHT FRONT|FRONT RIGHT/, 'prawy przód'],
+  [/LEFT REAR|REAR LEFT/, 'lewy tył'], [/RIGHT REAR|REAR RIGHT/, 'prawy tył'], [/FRONT/, 'przód'], [/REAR/, 'tył'], [/LEFT SIDE/, 'lewy bok'],
+  [/RIGHT SIDE/, 'prawy bok'], [/SIDE/, 'bok'], [/ROOF/, 'dach'], [/UNDERCARRIAGE/, 'podwozie'], [/HAIL/, 'grad'], [/FLOOD|WATER/, 'zalanie'],
+  [/MECHANICAL/, 'usterka mechaniczna'], [/VANDAL/, 'wandalizm'], [/BURN/, 'spalony'], [/MINOR DENT|SCRATCH/, 'drobne wgniecenia i rysy'],
+  [/NORMAL WEAR/, 'normalne zużycie']];
+const STANY_AUTA = [[/RUN.*DRIVE|DRIVE/, 'odpala i jedzie'], [/STATIONARY|NOT START|NO START/, 'nie odpala'], [/START/, 'odpala']];
+const tlumacz = (tekst, slownik) => { const t = String(tekst || '').toUpperCase(); const z = slownik.find(([w]) => w.test(t)); return z ? z[1] : ''; };
+const nazwaAuta = a => a.nazwa.replace(/^\d{4}\s+/, '').split(/\s+/)
+  .map(w => w.length <= 3 && /^[A-Z0-9-]+$/.test(w) ? w : w.split('-').map(c => c.charAt(0) + c.slice(1).toLowerCase()).join('-')).join(' ');
+
 function tekstOferty(a) {
-  const status = a.etap === 'gotowe' ? '✅ Auto na miejscu, gotowe do odbioru'
-    : nrEtapu(a.etap) >= nrEtapu('port_ue') ? '🔧 Auto na miejscu, w przygotowaniu'
-    : a.eta ? `🚢 Auto w drodze, przypłynie ok. ${data(a.eta)}` : '🚢 Auto w drodze z USA';
-  return [
-    `🚗 ${a.nazwa.toUpperCase()}`,
-    a.rok || a.przebieg_km ? [a.rok && `📅 Rocznik: ${a.rok}`, a.przebieg_km && `📊 Przebieg: ${fmt(a.przebieg_km)} km`].filter(Boolean).join(' · ') : '',
-    a.vin ? `🔍 VIN: ${a.vin}` : '',
-    status,
-    a.cena_sprzedazy ? `💰 Cena: ${fmt(a.cena_sprzedazy)} zł brutto (faktura VAT)` : '💰 Cena: ',
-    '🔧 Możliwość kompleksowej naprawy, modyfikacji oraz serwisu.',
-    '📞 Daniel 736 768 158',
-  ].filter(Boolean).join('\n');
+  const naMiejscu = nrEtapu(a.etap) >= nrEtapu('odprawione');
+  const dostepnosc = a.etap === 'gotowe' ? '✅ Dostępny od ręki – auto na miejscu, gotowe do odbioru'
+    : naMiejscu ? '🔧 Auto na miejscu w Polsce, w przygotowaniu'
+    : a.eta ? `🚢 Auto w drodze z USA – w Polsce ok. ${data(dodajDni(a.eta, a.port_ue === 'ROTTERDAM' ? 7 : 4))}` : '🚢 Auto w drodze z USA';
+  const uszk = tlumacz(a.uszkodzenie, USZKODZENIA), stan = tlumacz(a.stan_auta, STANY_AUTA);
+  const linie = [
+    `🚘 ${nazwaAuta(a)}${a.rok ? ' ' + a.rok : ''}`,
+    `💰 ${a.cena_sprzedazy ? fmt(a.cena_sprzedazy) + ' zł' : '… zł'} brutto, faktura VAT`,
+    dostepnosc,
+    '',
+    a.przebieg_km ? `📊 Przebieg: ${fmt(Math.round(a.przebieg_km / 1000))} tys. km` : null,
+    uszk ? `⚠️ Uszkodzenie: ${uszk}` : null,
+    stan ? `🔑 Stan: ${stan}` : null,
+    a.vin ? `🔍 VIN: ${a.vin}` : null,
+    '',
+    '🔧 Na życzenie kompleksowa naprawa, modyfikacje i serwis – przygotujemy ten samochód do dalszego użytkowania.',
+    '📩 Więcej informacji na priv lub telefonicznie:',
+    '📞 Daniel: 736 768 158',
+    '📍 Aleksandrów Kujawski',
+    '🚢 Sprowadzamy auta z USA na zamówienie.',
+  ];
+  return linie.filter(l => l !== null).join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
 async function oknoOferty(a) {
   const zdj = zdjeciaAuta(a.id).filter(z => z.w_ofercie);
-  const m = okno(`<div class="box"><h2>Oferta dla klienta</h2>
+  const m = okno(`<div class="box"><h2>Post / oferta na Facebooka</h2>
     <p class="muted small">Bez kosztów zakupu. Tekst możesz poprawić, zapisze się przy aucie. Zdjęcia: oznaczone ⭐ (${zdj.length}).</p>
     <textarea id="tekstOf" rows="10">${esc(a.opis_oferty || tekstOferty(a))}</textarea>
     <div class="row" style="margin-top:10px">
@@ -769,10 +899,12 @@ function widokUstawien() {
 
 function trasa() {
   const h = location.hash.replace(/^#\/?/, '');
+  document.querySelectorAll('.modal').forEach(m => m.remove());  // okna (oferta, zdjęcie) nie zostają po zmianie widoku
   window.scrollTo(0, 0);
   if (h.startsWith('auto/')) widokAuta(h.slice(5));
   else if (h === 'dodaj') widokDodawania();
   else if (h === 'transport') widokTransportu();
+  else if (h === 'wyniki') widokWynikow();
   else if (h === 'ustawienia') widokUstawien();
   else widokListy();
 }
