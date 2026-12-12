@@ -171,7 +171,7 @@ async function wgrajZdjecia(a, pliki) {
 // ---------- widoki ----------
 
 function szkielet(tresc) {
-  const h = location.hash.replace(/^#\/?/, '').split('/')[0];
+  const h = (w => w === 'auto' ? '' : w)(location.hash.replace(/^#\/?/, '').split('/')[0]);  // strona auta podświetla „Auta”
   const link = (adres, nazwa) => `<a href="#/${adres}" class="${h === adres ? 'on' : ''}">${nazwa}</a>`;
   $('#app').innerHTML = `<header><div class="in"><a href="#/" class="logo">🚗 Moje auta</a>
     <nav>${link('', 'Auta')}${link('transport', 'Transport')}${link('wyniki', 'Wyniki')}${link('ustawienia', 'Ustawienia')}</nav>
@@ -237,7 +237,7 @@ async function widokListy() {
     <div class="grid">
       <div class="stat ok"><div class="et">Zapłacone do tej pory</div><div class="v">${fmt(pieniadze.zaplacone)} zł</div></div>
       <div class="stat warn"><div class="et">Jeszcze do zapłaty</div><div class="v">${fmt(pieniadze.doZaplaty)} zł</div></div>
-      <div class="stat info"><div class="et">Razem potrzeba</div><div class="v">${fmt(pieniadze.zaplacone + pieniadze.doZaplaty)} zł</div></div>
+      <div class="stat razem"><div class="et">Razem potrzeba</div><div class="v">${fmt(pieniadze.zaplacone + pieniadze.doZaplaty)} zł</div></div>
       ${kl ? '' : `<div class="stat"><div class="et">VAT do odzyskania</div><div class="v">${fmt(pieniadze.vat)} zł</div>
         <div class="muted small">z tego jeszcze do zapłaty ${fmt(pieniadze.vatDoZaplaty)} zł</div></div>`}
     </div>
