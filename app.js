@@ -1,0 +1,792 @@
+// Moje auta: koszty, terminy płatności, transport, części, zdjęcia i oferty dla klientów.
+// Dane w Supabase; dostęp tylko po zalogowaniu i tylko dla adresów z tabeli dostep (reguły w bazie, baza.sql).
+const SUPA_URL = 'https://ubephfycwzffrlsqunjl.supabase.co';
+const SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InViZXBoZnljd3pmZnJsc3F1bmpsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxMDA1MzYsImV4cCI6MjExMjY3NjUzNn0.rnLNZ06VVjpjgnMiwAYHDxkky4LXIkGq_w1-_jVzETs';
+const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+
+const ETAPY = [
+  ['kupione', 'Kupione'], ['usa', 'Transport w USA'], ['port_usa', 'W porcie w USA'], ['statek', 'Na statku'],
+  ['port_ue', 'W porcie (Gdynia / Rotterdam)'], ['odprawione', 'Odprawione'], ['naprawa', 'W naprawie'],
+  ['gotowe', 'Gotowe do sprzedaży'], ['sprzedane', 'Sprzedane'],
+];
+const NAZWA_ETAPU = Object.fromEntries(ETAPY);
+const nrEtapu = e => ETAPY.findIndex(([k]) => k === e);
+const GRUPY = { zakup: 'Zakup w USA', transport: 'Transport USA → port', odprawa: 'Cło, akcyza, VAT, odprawa', polska: 'W Polsce', inne: 'Inne' };
+const STATUSY_CZESCI = ['do zamówienia', 'zamówiona', 'jest'];
+const VAT = 23;
+
+// Armator po prefiksie numeru kontenera i strona śledzenia przesyłki.
+const ARMATORZY = {
+  MSC: { prefiksy: ['MSCU', 'MEDU', 'MSDU', 'MSMU', 'MSNU', 'MSBU', 'MSZU'], url: n => `https://www.msc.com/en/track-a-shipment?agencyPath=msc&trackingNumber=${n}` },
+  Maersk: { prefiksy: ['MAEU', 'MSKU', 'MRKU', 'MRSU', 'MCAU', 'SUDU', 'MCPU', 'MSAU'], url: n => `https://www.maersk.com/tracking/${n}` },
+  'Hapag-Lloyd': { prefiksy: ['HLCU', 'HLBU', 'HLXU', 'HAMU', 'UACU', 'UASU'], url: n => `https://www.hapag-lloyd.com/en/online-business/track/track-by-container-solution.html?container=${n}` },
+  'CMA CGM': { prefiksy: ['CMAU', 'CGMU', 'APZU', 'APHU', 'ECMU', 'ANNU'], url: n => `https://www.cma-cgm.com/ebusiness/tracking/search?SearchBy=Container&Reference=${n}` },
+  ONE: { prefiksy: ['ONEU', 'NYKU', 'MOLU', 'KKFU', 'KKTU'], url: n => `https://ecomm.one-line.com/one-ecom/manage-shipment/cargo-tracking?trakNoParam=${n}&trakNoType=CN` },
+};
+const armatorZNumeru = nr => Object.keys(ARMATORZY).find(a => ARMATORZY[a].prefiksy.includes((nr || '').trim().toUpperCase().slice(0, 4))) || '';
+
+// ---------- pomocnicze ----------
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[<>&"']/g, c => `&#${c.charCodeAt(0)};`);
+const fmt = (x, d = 0) => (Number(x) || 0).toLocaleString('pl-PL', { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: 'always' });
+const dzis = () => new Date().toLocaleDateString('sv-SE');
+const dodajDni = (d, n) => { const t = new Date(d + 'T12:00:00'); t.setDate(t.getDate() + n); return t.toLocaleDateString('sv-SE'); };
+const dniDo = d => Math.round((new Date(d + 'T12:00:00') - new Date(dzis() + 'T12:00:00')) / 86400000);
+const data = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('pl-PL', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '';
+const liczba = v => v === '' || v == null ? null : Number(String(v).replace(',', '.'));
+const WALUTA = { USD: '$', EUR: '€', PLN: 'zł' };
+
+function info(tekst) {
+  const el = document.createElement('div');
+  el.className = 'info'; el.textContent = tekst;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2500);
+}
+async function sprawdz(zapytanie) {
+  const { data: d, error } = await zapytanie;
+  if (error) { info('Błąd: ' + error.message); throw error; }
+  return d;
+}
+
+// ---------- stan i obliczenia ----------
+
+let S = { auta: [], koszty: [], czesci: [], zdjecia: [], cennik: [], ust: {}, filtr: 'aktywne', urle: {}, rodzaj: 'firma' };
+try { S.rodzaj = localStorage.getItem('rodzaj') === 'klient' ? 'klient' : 'firma'; } catch {}
+// auta na firmę i dla klientów (klient odprawia się sam, Rotterdam) są osobno: lista, liczniki i „do zrobienia”
+const dlaKlienta = a => a.rodzaj === 'klient';
+const autaRodzaju = () => S.auta.filter(a => (a.rodzaj || 'firma') === S.rodzaj);
+
+async function wczytaj() {
+  const [auta, koszty, czesci, zdjecia, cennik, ust] = await Promise.all([
+    sprawdz(sb.from('auta').select('*').order('data_zakupu', { ascending: false })),
+    sprawdz(sb.from('koszty').select('*').order('kolejnosc')),
+    sprawdz(sb.from('czesci').select('*').order('kolejnosc')),
+    sprawdz(sb.from('zdjecia').select('*').order('kolejnosc').order('utworzono')),
+    sprawdz(sb.from('cennik_czesci').select('*').order('kolejnosc')),
+    sprawdz(sb.from('ustawienia').select('*')),
+  ]);
+  Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
+}
+
+const kosztyAuta = id => S.koszty.filter(k => k.auto_id === id);
+const czesciAuta = id => S.czesci.filter(c => c.auto_id === id);
+const zdjeciaAuta = id => S.zdjecia.filter(z => z.auto_id === id);
+const kwota = k => k.faktycznie ?? k.plan;
+function wPln(k, a) {
+  const v = Number(kwota(k)) || 0;
+  return k.waluta === 'USD' ? v * (Number(a.kurs_usd) || 0) : k.waluta === 'EUR' ? v * (Number(a.kurs_eur) || 0) : v;
+}
+// termin płatności: wpisany, a domyślnie: transport – X dni od załadunku (faktura przychodzi po zapakowaniu kontenera),
+// cło/VAT/odprawa – dzień przypłynięcia (faktura od razu po przypłynięciu); bez tych dat terminu jeszcze nie ma
+const terminLinii = (k, a) => k.termin
+  || (k.grupa === 'transport' && a.data_zaladunku ? dodajDni(a.data_zaladunku, Number(S.ust.termin_transport_dni) || 10) : null)
+  || (k.grupa === 'odprawa' ? a.eta : null);
+const opisTerminu = k => k.grupa === 'transport' ? 'po załadunku' : 'przy przypłynięciu';
+
+function naprawa(a) {
+  if (dlaKlienta(a)) return { czesci: 0, lakier: 0, blacharz: 0, razem: 0 };
+  const czesci = czesciAuta(a.id).reduce((s, c) => s + (Number(c.cena) || 0) * (c.ilosc || 1), 0);
+  const lakier = (a.lakier_elementy || 0) * (Number(S.ust.lakier_element) || 0) + (Number(S.ust.polerowanie) || 0);
+  return { czesci, lakier, blacharz: Number(a.blacharz) || 0, razem: czesci + lakier + (Number(a.blacharz) || 0) };
+}
+
+// naprawa dodana: są części, elementy do lakierowania albo kwota blacharza (samo polerowanie się nie liczy)
+const maNaprawe = a => czesciAuta(a.id).length > 0 || (a.lakier_elementy || 0) > 0 || Number(a.blacharz) > 0;
+
+function bilans(a) {
+  let zVat = 0, vat = 0, zaplacono = 0;
+  for (const k of kosztyAuta(a.id)) {
+    const v = wPln(k, a);
+    zVat += v; if (k.vat) vat += v; if (k.zaplacono) zaplacono += v;
+  }
+  const n = naprawa(a);
+  // klient prywatny: VAT nie do odliczenia, liczą się całe koszty
+  const bezVat = zVat - vat, razemNetto = (dlaKlienta(a) ? zVat : bezVat) + n.razem;
+  const sprzedaz = Number(a.cena_sprzedazy) || 0;
+  // klient prywatny: zysk = ile płaci klient − koszty (bez rozliczania VAT); firma: marża netto ze sprzedaży z VAT 23%
+  const przychod = dlaKlienta(a) ? sprzedaz : sprzedaz / (1 + VAT / 100);
+  return { zVat, vat, bezVat, zaplacono, naprawa: n, razemNetto, marza: sprzedaz ? przychod - razemNetto : null };
+}
+
+// Lista „do zrobienia”: płatności (zaległe i na 14 dni), części do zamówienia, przypłynięcia w ciągu 7 dni.
+function doZrobienia() {
+  const lista = [];
+  for (const a of autaRodzaju()) {
+    if (a.etap === 'sprzedane') continue;
+    const grupy = {};
+    for (const k of kosztyAuta(a.id)) {
+      const t = terminLinii(k, a);
+      if (k.zaplacono || !t || dniDo(t) > 14 || !Number(kwota(k))) continue;
+      const g = grupy[k.grupa + t] ||= { typ: 'platnosc', a, t, grupa: k.grupa, pln: 0, czesci: {} };
+      g.pln += wPln(k, a);
+      g.czesci[k.waluta] = (g.czesci[k.waluta] || 0) + Number(kwota(k) || 0);
+    }
+    lista.push(...Object.values(grupy));
+    const doZam = czesciAuta(a.id).filter(c => c.status === 'do zamówienia');
+    const blisko = nrEtapu(a.etap) >= nrEtapu('port_ue') || (a.eta && dniDo(a.eta) <= 21);
+    if (doZam.length && blisko) lista.push({ typ: 'czesci', a, t: a.eta || dzis(), ile: doZam.length });
+    if (a.eta && nrEtapu(a.etap) < nrEtapu('port_ue') && dniDo(a.eta) <= 7) lista.push({ typ: 'eta', a, t: a.eta });
+  }
+  return lista.sort((x, y) => x.t.localeCompare(y.t));
+}
+
+// ---------- zdjęcia (prywatny kubeł: podpisane adresy na godzinę) ----------
+
+async function urleZdjec(sciezki) {
+  const brak = sciezki.filter(s => !S.urle[s]);
+  if (brak.length) {
+    const { data: d } = await sb.storage.from('zdjecia').createSignedUrls(brak, 3600);
+    for (const x of d || []) if (x.signedUrl) S.urle[x.path] = x.signedUrl;
+  }
+  return sciezki.map(s => S.urle[s] || '');
+}
+const pierwszeZdjecie = id => zdjeciaAuta(id)[0];
+
+// Zmniejsza zdjęcie do 1600 px (JPEG 0,82), żeby zmieściło się dużo zdjęć w darmowym limicie.
+async function zmniejsz(plik) {
+  const img = await createImageBitmap(plik);
+  const s = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
+}
+
+async function wgrajZdjecia(a, pliki) {
+  let nr = zdjeciaAuta(a.id).length;
+  for (const [i, plik] of [...pliki].entries()) {
+    info(`Wgrywam zdjęcie ${i + 1} z ${pliki.length}…`);
+    const blob = await zmniejsz(plik);
+    const sciezka = `${a.id}/${crypto.randomUUID()}.jpg`;
+    const { error } = await sb.storage.from('zdjecia').upload(sciezka, blob, { contentType: 'image/jpeg' });
+    if (error) { info('Błąd zdjęcia: ' + error.message); continue; }
+    S.zdjecia.push(await sprawdz(sb.from('zdjecia').insert({ auto_id: a.id, sciezka, zrodlo: 'moje', kolejnosc: nr++ }).select().single()));
+  }
+  info('Zdjęcia wgrane');
+}
+
+// ---------- widoki ----------
+
+function szkielet(tresc) {
+  $('#app').innerHTML = `<header><div class="in"><b>🚗 Moje auta</b>
+    <a href="#/">Auta</a><a href="#/transport">Transport</a><a href="#/dodaj">+ Dodaj</a><a href="#/ustawienia">Ustawienia</a></div></header><main>${tresc}</main>`;
+}
+
+function widokLogowania(blad = '') {
+  $('#app').innerHTML = `<main><form class="box logowanie" id="log">
+    <h2>🚗 Moje auta – logowanie</h2>
+    <label>E-mail</label><input id="email" type="email" autocomplete="username" required>
+    <label style="margin-top:8px">Hasło</label><input id="haslo" type="password" autocomplete="current-password" required>
+    <p class="blad">${esc(blad)}</p>
+    <button class="main" style="width:100%">Zaloguj</button></form></main>`;
+  $('#log').onsubmit = async e => {
+    e.preventDefault();
+    const { error } = await sb.auth.signInWithPassword({ email: $('#email').value.trim(), password: $('#haslo').value });
+    if (error) widokLogowania('Zły e-mail lub hasło.'); else start();
+  };
+}
+
+function pozycjaZadania(z) {
+  const a = z.a, kiedy = dniDo(z.t);
+  const kl = kiedy < 0 ? 'bad' : kiedy <= 3 ? 'warn' : '';
+  const termin = `<span class="badge ${kl}">${kiedy < 0 ? `${-kiedy} dni po terminie` : kiedy === 0 ? 'dziś' : `za ${kiedy} dni`} · ${data(z.t)}</span>`;
+  const auto = `<a href="#/auto/${a.id}">${esc(a.nazwa)}</a>`;
+  if (z.typ === 'platnosc') {
+    const waluty = Object.entries(z.czesci).map(([w, v]) => `${fmt(v)} ${WALUTA[w]}`).join(' + ');
+    return `<li>${termin} ${auto} <span class="muted">· ${GRUPY[z.grupa]}</span><span class="kw">${waluty}</span></li>`;
+  }
+  if (z.typ === 'czesci') return `<li>${termin} ${auto} <span class="muted">· zamów części (${z.ile})</span></li>`;
+  return `<li>${termin} ${auto} <span class="muted">· przypływa do ${a.port_ue === 'ROTTERDAM' ? 'Rotterdamu' : 'Gdyni'}</span></li>`;
+}
+
+async function widokListy() {
+  const wszystkie = autaRodzaju(), kl = S.rodzaj === 'klient';
+  const aktywne = wszystkie.filter(a => a.etap !== 'sprzedane');
+  const zadania = doZrobienia();
+  const platnosci = zadania.filter(z => z.typ === 'platnosc');
+  const zalegle = platnosci.filter(z => dniDo(z.t) < 0).reduce((s, z) => s + z.pln, 0);
+  const tydzien = platnosci.filter(z => dniDo(z.t) >= 0 && dniDo(z.t) <= 7).reduce((s, z) => s + z.pln, 0);
+  const zamrozone = aktywne.reduce((s, a) => s + bilans(a).zaplacono, 0);
+  const filtry = [['aktywne', 'W trakcie'], ...ETAPY, ['wszystkie', 'Wszystkie']];
+  const auta = wszystkie.filter(a => S.filtr === 'wszystkie' ? true : S.filtr === 'aktywne' ? a.etap !== 'sprzedane' : a.etap === S.filtr);
+  const ile = r => S.auta.filter(a => (a.rodzaj || 'firma') === r && a.etap !== 'sprzedane').length;
+  szkielet(`
+    <div class="chips" style="margin-bottom:14px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę (${ile('firma')})</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów (${ile('klient')})</span></div>
+    <div class="grid" style="margin-bottom:14px">
+      <div class="stat"><div class="muted small">${kl ? 'Auta klientów w trakcie' : 'Auta w trakcie'}</div><div class="v">${aktywne.length}</div></div>
+      <div class="stat ${zalegle ? 'bad' : ''}"><div class="muted small">Zaległe płatności</div><div class="v">${fmt(zalegle)} zł</div></div>
+      <div class="stat warn"><div class="muted small">Do zapłaty w 7 dni</div><div class="v">${fmt(tydzien)} zł</div></div>
+      <div class="stat"><div class="muted small">Zapłacone za auta w trakcie</div><div class="v">${fmt(zamrozone)} zł</div></div>
+    </div>
+    ${bannerAtlantic()}
+    <div class="box"><h2>Do zrobienia</h2>${zadania.length ? `<ul class="lista">${zadania.map(pozycjaZadania).join('')}</ul>` : '<p class="muted">Nic pilnego na najbliższe 2 tygodnie.</p>'}</div>
+    <div class="chips">${filtry.map(([k, n]) => `<span class="chip ${S.filtr === k ? 'on' : ''}" data-f="${k}">${esc(n)}</span>`).join('')}</div>
+    ${auta.length ? `<div class="karty">${auta.map(kartaAuta).join('')}</div>` : `<div class="box muted">Brak aut. Dodaj auto przyciskiem „Kupiłem” w panelu na stronie lotu Copart/IAAI albo przez <a href="#/dodaj">+ Dodaj</a>.</div>`}`);
+  document.querySelectorAll('.chip[data-f]').forEach(c => c.onclick = () => { S.filtr = c.dataset.f; widokListy(); });
+  document.querySelectorAll('.chip[data-r]').forEach(c => c.onclick = () => {
+    S.rodzaj = c.dataset.r;
+    try { localStorage.setItem('rodzaj', S.rodzaj); } catch {}
+    widokListy();
+  });
+  const pierwsze = auta.map(a => pierwszeZdjecie(a.id)).filter(Boolean);
+  const urle = await urleZdjec(pierwsze.map(z => z.sciezka));
+  pierwsze.forEach((z, i) => { const el = document.querySelector(`.karta[data-id="${z.auto_id}"] .foto`); if (el) el.style.backgroundImage = `url("${urle[i]}")`; });
+}
+
+// Synchronizacja z portalem Atlantic Express (rozszerzenie zapisuje stan w ustawieniach „atlantic_stan”).
+function opisAtlantic() {
+  const s = S.ust.atlantic_stan;
+  if (!s) return { tekst: 'Jeszcze nie było synchronizacji. Otwórz portal Atlantic Express w Chrome z rozszerzeniem (zalogowany).', zle: false };
+  const kiedy = new Date(s.t).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (s.ok) return { tekst: `Ostatnio ${kiedy}: zamówień ${s.zamowien}, dopasowanych do aut ${s.dopasowanych}, nowych faktur ${s.fakturDodanych}, nowych zdjęć ${s.zdjecAtlantic || 0}.`, zle: false };
+  return { tekst: s.blad === 'sesja-wygasla' ? `Sesja portalu wygasła (${kiedy}). Otwórz portal Atlantic Express w Chrome i zaloguj się – reszta zrobi się sama.`
+    : s.blad === 'brak-tokenu' ? `Rozszerzenie nie ma jeszcze połączenia z portalem (${kiedy}). Otwórz portal Atlantic Express w Chrome (zalogowany) – po kilkunastu sekundach ruszy synchronizacja.`
+    : `Błąd ${kiedy}: ${s.blad}`, zle: true };
+}
+function bannerAtlantic() {
+  const o = opisAtlantic();
+  const stare = S.ust.atlantic_stan && Date.now() - Date.parse(S.ust.atlantic_stan.t) > 24 * 3600000;
+  return o.zle || stare ? `<div class="box" style="border-color:var(--warn)"><b>Atlantic Express:</b> ${esc(o.tekst)}${stare && !o.zle ? ' (ponad dobę temu – czy Chrome z rozszerzeniem działa?)' : ''}</div>` : '';
+}
+
+function kartaAuta(a) {
+  const b = bilans(a);
+  const eta = a.eta && nrEtapu(a.etap) < nrEtapu('port_ue') ? ` · ETA ${data(a.eta)}` : '';
+  const kl = a.etap === 'sprzedane' ? 'ok' : a.etap === 'gotowe' ? 'ok' : '';
+  return `<a class="karta" href="#/auto/${a.id}" data-id="${a.id}"><div class="foto"></div><div class="opis">
+    <div class="nazwa">${esc(a.nazwa)}</div>
+    <div><span class="badge ${kl}">${esc(NAZWA_ETAPU[a.etap] || a.etap)}</span> <span class="muted small">${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}${eta}</span></div>
+    ${dlaKlienta(a) ? `${a.klient ? `<div class="small">👤 ${esc(a.klient)}</div>` : ''}<div class="small">Koszty: <b>${fmt(b.zVat)} zł</b></div>`
+                    : `<div class="small">Koszt pod domem: <b>${fmt(b.zVat)} zł</b> brutto</div>${maNaprawe(a)
+                        ? `<div class="small">Naprawiony: <b>${fmt(b.zVat + b.naprawa.razem)} zł</b> brutto</div>` : ''}`}
+    ${b.marza != null ? `<div class="small">${dlaKlienta(a) ? 'Klient płaci' : 'Sprzedaż'} ${fmt(a.cena_sprzedazy)} zł · ${dlaKlienta(a) ? 'zysk' : 'marża'} <b class="${b.marza >= 0 ? 'plus' : 'minus'}">${fmt(b.marza)} zł</b></div>` : ''}
+  </div></a>`;
+}
+
+// ---------- transport: auta w drodze jak na stronie głównej Atlantic Express (zdjęcie, dane, etapy z datami) ----------
+
+// Etapy z portalu Atlantic (dane.atlantic.etapy: { nazwa: { f: faktyczna, p: planowana } }); bez danych z portalu
+// daty bierzemy z pól auta (zakup, załadunek, ETA), a zaliczenie etapu z etapu ustawionego przy aucie.
+function etapyTransportu(a) {
+  const at = (a.dane && a.dane.atlantic) || {}, e = at.etapy || {};
+  const nr = nrEtapu(a.etap);
+  const port = a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia';
+  const zPortalu = Object.keys(e).length > 0;
+  // z portalu: etap zaliczony tylko z faktyczną datą; bez portalu: według etapu auta
+  const krok = (nazwa, klucze, etap, zapas = null) => {
+    const k = klucze.find(x => e[x]), d = k ? e[k] : {};
+    const f = d.f || null, p = d.p || zapas;
+    const zrobione = !!f || (!zPortalu && nr >= nrEtapu(etap));
+    return { nazwa, data: f || p, faktyczna: !!f || (zrobione && !!p), zrobione };
+  };
+  return [
+    { nazwa: 'Kupione', data: (e.new && e.new.f) || a.data_zakupu, faktyczna: true, zrobione: true },
+    krok('Odebrane z aukcji', ['picked_up'], 'usa'),
+    krok('W porcie w USA', ['received'], 'port_usa'),
+    krok('Załadowane', ['loaded', 'loading'], 'statek', a.data_zaladunku),
+    krok('Wypłynęło', ['sailed'], 'port_ue'),
+    krok(`W porcie ${port}`, ['arrived'], 'port_ue', a.eta),
+  ];
+}
+
+async function widokTransportu() {
+  // w drodze: od zakupu do przypłynięcia (obie grupy, auta klientów oznaczone)
+  const auta = S.auta.filter(a => nrEtapu(a.etap) <= nrEtapu('port_ue'))
+    .sort((x, y) => (x.eta || '9999').localeCompare(y.eta || '9999') || (x.data_zakupu || '').localeCompare(y.data_zakupu || ''));
+  const wiersz = a => {
+    const at = (a.dane && a.dane.atlantic) || {}, kroki = etapyTransportu(a);
+    const ostatni = kroki.map(k => k.zrobione).lastIndexOf(true);
+    const nr = (a.kontener || '').trim().toUpperCase(), arm = a.armator || armatorZNumeru(nr);
+    const eta = a.eta ? dniDo(a.eta) : null;
+    return `<div class="tr-wiersz" data-id="${a.id}">
+      <a class="tr-foto" href="#/auto/${a.id}"></a>
+      <div class="tr-dane">
+        <a href="#/auto/${a.id}" class="nazwa">${esc(a.nazwa)}</a> ${dlaKlienta(a) ? `<span class="badge">👤 ${esc(a.klient || 'klient')}</span>` : ''}
+        <div class="muted small">${a.vin ? `VIN ${esc(a.vin)}` : ''}${a.lot ? ` · lot ${esc(a.lot)}` : ''}${at.nr ? ` · zam. ${esc(at.nr)}` : ''}</div>
+        <div class="small">${esc(a.placowka || '')}${a.port_usa ? ` → ${esc(a.port_usa)}` : ''} → <b>${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}</b></div>
+        <div class="small">${nr ? `📦 ${arm ? `<a href="${esc(ARMATORZY[arm].url(encodeURIComponent(nr)))}" target="_blank" rel="noopener">${esc(nr)}</a> · ${esc(arm)}` : esc(nr)}` : '<span class="muted">📦 brak kontenera</span>'}${at.statek ? ` · 🚢 ${esc(at.statek)}` : ''}</div>
+        ${eta != null && nrEtapu(a.etap) < nrEtapu('port_ue') ? `<div class="small">Przypłynie <b>${data(a.eta)}</b> <span class="muted">(${eta > 0 ? `za ${eta} dni` : eta === 0 ? 'dziś' : `${-eta} dni temu`})</span></div>` : ''}
+      </div>
+      <ol class="tr-etapy">${kroki.map((k, i) => `<li class="${k.zrobione ? 'ok' : ''} ${i === ostatni ? 'teraz' : ''}">
+        <span class="kropka"></span><span class="n">${k.nazwa}</span>
+        <span class="d ${k.faktyczna ? '' : 'plan'}">${k.data ? data(k.data) + (k.faktyczna ? '' : ' plan.') : '—'}</span></li>`).join('')}</ol>
+    </div>`;
+  };
+  const synchro = opisAtlantic();
+  szkielet(`<div class="box"><h2>Transport – auta w drodze (${auta.length})</h2>
+      <p class="muted small">Daty z portalu Atlantic Express: <b>pogrubione</b> to faktyczne, szare „plan.” to przewidywane. ${esc(synchro.tekst)}</p></div>
+    ${auta.length ? `<div class="box tr-lista">${auta.map(wiersz).join('')}</div>` : '<div class="box muted">Żadne auto nie jest w drodze.</div>'}`);
+  const pierwsze = auta.map(a => pierwszeZdjecie(a.id)).filter(Boolean);
+  const urle = await urleZdjec(pierwsze.map(z => z.sciezka));
+  pierwsze.forEach((z, i) => { const el = document.querySelector(`.tr-wiersz[data-id="${z.auto_id}"] .tr-foto`); if (el) el.style.backgroundImage = `url("${urle[i]}")`; });
+}
+
+// ---------- auto ----------
+
+async function zapiszAuto(a, zmiany) {
+  Object.assign(a, zmiany);
+  await sprawdz(sb.from('auta').update(zmiany).eq('id', a.id));
+}
+
+function widokAuta(id) {
+  const a = S.auta.find(x => x.id === id);
+  if (!a) { szkielet('<div class="box">Nie ma takiego auta. <a href="#/">Wróć do listy</a></div>'); return; }
+  S.rodzaj = a.rodzaj || 'firma';  // powrót do listy: ta sama grupa (firma / klienci)
+  try { localStorage.setItem('rodzaj', S.rodzaj); } catch {}
+  const pole = (k, etykieta, typ = 'text', dod = '') => `<div><label>${etykieta}</label><input data-a="${k}" type="${typ}" value="${esc(a[k] ?? '')}" ${dod}></div>`;
+  const arm = a.armator || armatorZNumeru(a.kontener);
+  szkielet(`
+    <div class="box glowa">
+      <div class="foto" id="glFoto"></div>
+      <div>
+        <h2 style="font-size:20px">${esc(a.nazwa)}</h2>
+        <div class="muted small">${a.vin ? `VIN ${esc(a.vin)} · ` : ''}${a.lot ? `${esc((a.aukcja || '').toUpperCase())} lot ${esc(a.lot)} · ` : ''}kupione ${data(a.data_zakupu)}${a.link ? ` · <a href="${esc(a.link)}" target="_blank" rel="noopener">strona aukcji ↗</a>` : ''}</div>
+        <div class="pola" style="margin-top:10px">
+          <div><label>Etap</label><select data-a="etap">${ETAPY.map(([k, n]) => `<option value="${k}" ${a.etap === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+          <div><label>Port w Europie</label><select data-a="port_ue"><option value="GDYNIA">Gdynia</option><option value="ROTTERDAM" ${a.port_ue === 'ROTTERDAM' ? 'selected' : ''}>Rotterdam</option></select></div>
+          <div><label>Kupione</label><select data-a="rodzaj"><option value="firma">na firmę</option><option value="klient" ${dlaKlienta(a) ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
+          ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
+        </div>
+        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Oferta dla klienta</button><button class="bad" id="usun">Usuń auto</button></div>
+      </div>
+    </div>
+    <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
+      <div class="pola" style="margin-top:10px">${dlaKlienta(a) ? pole('cena_sprzedazy', 'Klient płaci łącznie (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data rozliczenia', 'date')
+        : pole('cena_sprzedazy', 'Cena sprzedaży brutto (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data sprzedaży', 'date')}</div>
+      ${dlaKlienta(a) ? '<p class="muted small">Auto klienta: cło, VAT i odprawę oraz akcyzę wpisujesz ręcznie w kosztach (kwoty z odprawy i z urzędu).</p>' : ''}</div>
+    <div class="box"><h2>Transport</h2><div class="pola">
+      ${pole('kontener', 'Numer kontenera')}
+      <div><label>Armator</label><select data-a="armator"><option value="">— wybierz —</option>${Object.keys(ARMATORZY).map(n => `<option ${arm === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      ${pole('data_zaladunku', 'Data załadunku', 'date')}${pole('eta', 'Przypłynięcie (ETA)', 'date')}
+      </div><div id="sledz" class="small" style="margin-top:8px"></div></div>
+    <div class="box"><h2>Koszty</h2><div class="tab" id="koszty"></div>
+      <div class="row" style="margin-top:8px"><button id="dodajKoszt">+ Dodaj koszt</button>
+      <span class="muted small">Kurs: 1 $ = <input data-a="kurs_usd" type="number" step="0.0001" value="${esc(a.kurs_usd ?? '')}" style="width:90px;display:inline-block"> zł · 1 € = <input data-a="kurs_eur" type="number" step="0.0001" value="${esc(a.kurs_eur ?? '')}" style="width:90px;display:inline-block"> zł${a.dane && a.dane.kurs_z_dnia ? ` · NBP z ${data(a.dane.kurs_z_dnia)} (dzień zakupu) + 2 gr` : ''}</span></div></div>
+    <div class="box" style="${dlaKlienta(a) ? 'display:none' : ''}"><h2>Części i naprawa</h2><div class="tab" id="czesci"></div>
+      <div class="row" style="margin-top:8px">
+        <input id="nowaCzesc" list="cennikLista" placeholder="Część z cennika albo własna nazwa" style="flex:1;min-width:200px">
+        <datalist id="cennikLista">${S.cennik.filter(c => !c.zestaw).map(c => `<option value="${esc(c.nazwa)}">${fmt(c.cena)} zł</option>`).join('')}</datalist>
+        <button id="dodajCzesc">+ Dodaj</button><button id="dodajZestaw" title="Pozycje doliczane do każdego auta (dół cennika)">+ Zestaw stały</button>
+      </div>
+      <div class="pola" style="margin-top:10px">${pole('lakier_elementy', `Elementy do lakierowania (× ${fmt(S.ust.lakier_element)} zł)`, 'number', 'min="0"')}${pole('blacharz', 'Blacharz (zł)', 'number', 'min="0" step="100"')}</div>
+      <div id="sumaNaprawy" class="small" style="margin-top:8px"></div></div>
+    <div class="box"><h2>Zdjęcia</h2><div class="zdjecia" id="zdjecia"></div>
+      <div class="row" style="margin-top:10px"><label class="btn" style="margin:0;color:var(--text);font-size:15px">+ Dodaj zdjęcia<input id="pliki" type="file" accept="image/*" multiple hidden></label>
+      <span class="muted small">⭐ = zdjęcie idzie do oferty dla klienta. Pierwsze zdjęcie jest główne.</span></div></div>
+    <div class="box"><h2>Dane auta</h2><div class="pola">
+      ${pole('nazwa', 'Nazwa')}${pole('vin', 'VIN')}${pole('rok', 'Rocznik', 'number')}${pole('przebieg_km', 'Przebieg (km)', 'number')}
+      ${pole('uszkodzenie', 'Uszkodzenie')}${pole('stan_auta', 'Stan (odpala / jeździ)')}${pole('placowka', 'Placówka w USA')}${pole('port_usa', 'Port w USA')}
+      ${pole('data_zakupu', 'Data zakupu', 'date')}${pole('link', 'Link do aukcji')}</div>
+      <label style="margin-top:10px">Notatka</label><textarea data-a="notatka" rows="3">${esc(a.notatka || '')}</textarea></div>`);
+
+  document.querySelectorAll('[data-a]').forEach(el => el.onchange = async () => {
+    const k = el.dataset.a;
+    let v = el.type === 'number' ? liczba(el.value) : el.value.trim() || null;
+    if (['lakier_elementy', 'blacharz'].includes(k)) v = v ?? 0;
+    const zmiany = { [k]: v };
+    if (k === 'kontener' && v && !a.armator && armatorZNumeru(v)) zmiany.armator = armatorZNumeru(v);
+    if (k === 'nazwa' && !v) return;
+    await zapiszAuto(a, zmiany);
+    if (k === 'rodzaj') { widokAuta(a.id); return; }  // inny układ (bez części, inne podsumowanie)
+    if (k === 'kontener' || k === 'armator') { const s = document.querySelector('[data-a="armator"]'); s.value = a.armator || ''; }
+    odswiezAuto(a);
+  });
+  $('#usun').onclick = async () => {
+    if (!confirm(`Usunąć „${a.nazwa}” razem z kosztami, częściami i zdjęciami? Tego nie da się cofnąć.`)) return;
+    const sciezki = zdjeciaAuta(a.id).map(z => z.sciezka);
+    if (sciezki.length) await sb.storage.from('zdjecia').remove(sciezki);
+    await sprawdz(sb.from('auta').delete().eq('id', a.id));
+    S.auta = S.auta.filter(x => x !== a);
+    location.hash = '#/';
+  };
+  $('#oferta').onclick = () => oknoOferty(a);
+  $('#dodajKoszt').onclick = async () => {
+    const k = await sprawdz(sb.from('koszty').insert({ auto_id: a.id, grupa: 'inne', nazwa: 'Nowy koszt', waluta: 'PLN', plan: 0, kolejnosc: kosztyAuta(a.id).length + 100 }).select().single());
+    S.koszty.push(k); odswiezAuto(a);
+  };
+  $('#dodajCzesc').onclick = async () => {
+    const nazwa = $('#nowaCzesc').value.trim();
+    if (!nazwa) return;
+    const z = S.cennik.find(c => c.nazwa.toLowerCase() === nazwa.toLowerCase());
+    await dodajCzesci(a, [{ nazwa: z ? z.nazwa : nazwa, cena: z ? z.cena : 0 }]);
+    $('#nowaCzesc').value = '';
+  };
+  $('#dodajZestaw').onclick = () => dodajCzesci(a, S.cennik.filter(c => c.zestaw).map(c => ({ nazwa: c.nazwa, cena: c.cena, zestaw: true })));
+  $('#pliki').onchange = async e => { await wgrajZdjecia(a, e.target.files); e.target.value = ''; rysujZdjecia(a); };
+  odswiezAuto(a);
+  rysujZdjecia(a);
+}
+
+async function dodajCzesci(a, lista) {
+  let nr = czesciAuta(a.id).length;
+  const nowe = await sprawdz(sb.from('czesci').insert(lista.map(c => ({ auto_id: a.id, kolejnosc: nr++, ...c }))).select());
+  S.czesci.push(...nowe);
+  odswiezAuto(a);
+}
+
+function odswiezAuto(a) {
+  if (!$('#podsum')) return;  // zapis skończył się po przejściu na inny widok
+  const b = bilans(a);
+  const kafel = (t, v, kl = '') => `<div class="stat"><div class="muted small">${t}</div><div class="v ${kl}">${v}</div></div>`;
+  $('#podsum').innerHTML = dlaKlienta(a)
+    ? kafel('Koszty razem', fmt(b.zVat) + ' zł') + kafel('Zapłacono', fmt(b.zaplacono) + ' zł') + kafel('Do zapłaty', fmt(b.zVat - b.zaplacono) + ' zł')
+      + (b.marza != null ? kafel('Zysk', fmt(b.marza) + ' zł', b.marza >= 0 ? 'plus' : 'minus') : '')
+    : kafel('Koszt pod domem z VAT', fmt(b.zVat) + ' zł') + kafel('Koszt bez VAT', fmt(b.bezVat) + ' zł')
+    + kafel('Naprawa', fmt(b.naprawa.razem) + ' zł') + kafel('Razem netto', fmt(b.razemNetto) + ' zł')
+    + kafel('Zapłacono', fmt(b.zaplacono) + ' zł')
+    + (b.marza != null ? kafel('Marża netto', fmt(b.marza) + ' zł', b.marza >= 0 ? 'plus' : 'minus')
+                        : kafel('Sprzedaj min. za', fmt(b.razemNetto * (1 + VAT / 100)) + ' zł', 'muted'));
+  const nr = (a.kontener || '').trim().toUpperCase(), arm = a.armator || armatorZNumeru(nr);
+  $('#sledz').innerHTML = nr && arm ? `<a href="${esc(ARMATORZY[arm].url(encodeURIComponent(nr)))}" target="_blank" rel="noopener">Śledź kontener ${esc(nr)} u ${esc(arm)} ↗</a>`
+    : nr ? '<span class="muted">Wybierz armatora, żeby pojawił się link do śledzenia.</span>' : '<span class="muted">Wpisz numer kontenera, gdy spedytor go poda.</span>';
+  rysujKoszty(a);
+  rysujCzesci(a);
+}
+
+// Scalone wiersze w kosztach auta: opłaty aukcyjne + diler i cały transport jako jedna pozycja (szczegóły pod ▸).
+const SCALENIA = {
+  zakup: { klucz: 'aukcja', nazwa: 'Koszty aukcyjne (opłaty + diler)', filtr: k => !/^Cena auta/i.test(k.nazwa) },
+  transport: { klucz: 'transport', nazwa: 'Transport (w USA + morski)', filtr: () => true },
+};
+const rozwiniete = new Set();  // „<id auta>:<klucz>” – scalenia rozwinięte do szczegółów
+
+function wierszScalony(a, sc, w) {
+  const id = `${a.id}:${sc.klucz}`, otwarte = rozwiniete.has(id);
+  const waluty = [...new Set(w.map(k => k.waluta))], jednaWaluta = waluty.length === 1;
+  const placone = w.filter(k => Number(kwota(k)));
+  const wszystkieZaplacone = placone.length > 0 && placone.every(k => k.zaplacono);
+  const terminy = placone.filter(k => !k.zaplacono).map(k => terminLinii(k, a)).filter(Boolean).sort();
+  const t = terminy[0], po = t && dniDo(t) < 0;
+  const zFaktury = w.some(k => k.faktycznie != null);
+  return `<tr class="${wszystkieZaplacone ? 'zaplacone' : ''}" data-scal="${sc.klucz}">
+    <td><button class="mini" data-rozwin title="${otwarte ? 'Zwiń' : 'Pokaż szczegóły'}">${otwarte ? '▾' : '▸'}</button> ${sc.nazwa} <span class="muted small">(${w.length})</span></td>
+    <td class="n">${jednaWaluta ? fmt(w.reduce((s, k) => s + Number(k.plan || 0), 0), 2) : '—'}</td>
+    <td class="n">${zFaktury && jednaWaluta ? fmt(w.reduce((s, k) => s + Number(kwota(k) || 0), 0), 2) : '—'}</td>
+    <td>${jednaWaluta ? waluty[0] : 'różne'}</td>
+    <td class="n">${fmt(w.reduce((s, k) => s + wPln(k, a), 0))}</td>
+    <td>${t ? `<span style="${po ? 'color:var(--bad)' : ''}">${data(t)}</span>` : wszystkieZaplacone ? '' : `<span class="muted small">${sc.klucz === 'transport' ? 'po załadunku / fakturze' : '—'}</span>`}</td>
+    <td><label style="margin:0;white-space:nowrap;color:var(--text)"><input data-zapl type="checkbox" ${wszystkieZaplacone ? 'checked' : ''}> ${wszystkieZaplacone ? data(placone.map(k => k.zaplacono).sort().pop()) : ''}</label></td>
+    <td></td></tr>`;
+}
+
+function rysujKoszty(a) {
+  const linie = kosztyAuta(a.id);
+  let html = `<table><tr><th>Pozycja</th><th class="n">Wyliczone</th><th class="n">Z faktury</th><th>Waluta</th><th class="n">zł</th><th>Termin</th><th>Zapłacone</th><th></th></tr>`;
+  const scalone = {};  // klucz scalenia → pozycje
+  for (const [g, nazwaGrupy] of Object.entries(GRUPY)) {
+    const w = linie.filter(k => k.grupa === g);
+    if (!w.length) continue;
+    const suma = w.reduce((s, k) => s + wPln(k, a), 0);
+    html += `<tr class="grupa"><td colspan="4">${nazwaGrupy}</td><td class="n">${fmt(suma)}</td><td colspan="3"></td></tr>`;
+    const sc = SCALENIA[g], doScalenia = sc ? w.filter(sc.filtr) : [];
+    const scal = doScalenia.length >= 2, otwarte = scal && rozwiniete.has(`${a.id}:${sc.klucz}`);
+    if (scal) scalone[sc.klucz] = doScalenia;
+    for (const k of w) {
+      const wScaleniu = scal && doScalenia.includes(k);
+      if (wScaleniu && k === doScalenia[0]) html += wierszScalony(a, sc, doScalenia);
+      if (wScaleniu && !otwarte) continue;
+      const t = terminLinii(k, a), po = t && !k.zaplacono && dniDo(t) < 0;
+      html += `<tr class="${k.zaplacono ? 'zaplacone' : ''} ${wScaleniu ? 'szczeg' : ''}" data-k="${k.id}">
+        <td><input data-p="nazwa" value="${esc(k.nazwa)}" style="min-width:150px">${(k.zewn || '').startsWith('atl:') ? ' <span class="badge ok" title="Faktura pobrana z portalu Atlantic Express">Atlantic</span>' : ''}${k.vat ?' <span class="badge" title="VAT do odliczenia: nie wchodzi w koszt netto">VAT</span>' : ''}${dlaKlienta(a) && k.grupa === 'odprawa' && !Number(kwota(k)) ? ' <span class="badge warn">wpisz kwotę</span>' : ''}</td>
+        <td class="n"><input data-p="plan" type="number" step="0.01" value="${esc(k.plan)}" style="width:95px"></td>
+        <td class="n"><input data-p="faktycznie" type="number" step="0.01" value="${esc(k.faktycznie ?? '')}" placeholder="—" style="width:95px"></td>
+        <td><select data-p="waluta">${Object.keys(WALUTA).map(x => `<option ${k.waluta === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
+        <td class="n">${fmt(wPln(k, a))}</td>
+        <td><input data-p="termin" type="date" value="${esc(k.termin || '')}" style="${po ? 'color:var(--bad)' : ''}">${!k.termin && t ? `<div class="muted small" style="${po ? 'color:var(--bad)' : ''}">${opisTerminu(k)}: ${data(t)}</div>`
+          : !k.termin && !k.zaplacono && ['transport', 'odprawa'].includes(k.grupa) ? `<div class="muted small">${k.grupa === 'transport' ? 'termin po wpisaniu daty załadunku' : 'termin po wpisaniu ETA'}</div>` : ''}</td>
+        <td><label style="margin:0;white-space:nowrap;color:var(--text)"><input data-p="zaplacono" type="checkbox" ${k.zaplacono ? 'checked' : ''}> ${k.zaplacono ? data(k.zaplacono) : ''}</label></td>
+        <td><select data-p="grupa" title="Grupa">${Object.entries(GRUPY).map(([x, n]) => `<option value="${x}" ${k.grupa === x ? 'selected' : ''}>${n}</option>`).join('')}</select>
+          <button class="mini bad" data-usun title="Usuń pozycję">✕</button></td></tr>`;
+    }
+  }
+  const b = bilans(a);
+  html += `<tr class="suma"><td colspan="4">Razem z VAT</td><td class="n">${fmt(b.zVat)}</td><td colspan="3"></td></tr>
+           <tr><td colspan="4" class="muted">w tym VAT do odliczenia</td><td class="n muted">${fmt(b.vat)}</td><td colspan="3"></td></tr></table>`;
+  $('#koszty').innerHTML = html;
+  $('#koszty').querySelectorAll('tr[data-scal]').forEach(tr => {
+    const klucz = tr.dataset.scal, id = `${a.id}:${klucz}`, w = scalone[klucz];
+    tr.querySelector('[data-rozwin]').onclick = () => { rozwiniete.has(id) ? rozwiniete.delete(id) : rozwiniete.add(id); rysujKoszty(a); };
+    // „zapłacone” dla całości: zaznacza (dzisiejszą datą) albo odznacza wszystkie pozycje scalenia
+    tr.querySelector('[data-zapl]').onchange = async e => {
+      const v = e.target.checked ? dzis() : null;
+      const zmienic = w.filter(k => v ? !k.zaplacono : k.zaplacono);
+      zmienic.forEach(k => k.zaplacono = v);
+      if (zmienic.length) await sprawdz(sb.from('koszty').update({ zaplacono: v }).in('id', zmienic.map(k => k.id)));
+      odswiezAuto(a);
+    };
+  });
+  $('#koszty').querySelectorAll('tr[data-k]').forEach(tr => {
+    const k = S.koszty.find(x => x.id === tr.dataset.k);
+    tr.querySelectorAll('[data-p]').forEach(el => el.onchange = async () => {
+      const p = el.dataset.p;
+      const v = p === 'zaplacono' ? (el.checked ? dzis() : null) : el.type === 'number' ? liczba(el.value) : el.value || null;
+      if (p === 'plan' && v == null) return;
+      if (p === 'nazwa' && !v) return;
+      k[p] = v;
+      await sprawdz(sb.from('koszty').update({ [p]: v }).eq('id', k.id));
+      odswiezAuto(a);
+    });
+    tr.querySelector('[data-usun]').onclick = async () => {
+      if (!confirm(`Usunąć pozycję „${k.nazwa}”?`)) return;
+      await sprawdz(sb.from('koszty').delete().eq('id', k.id));
+      S.koszty = S.koszty.filter(x => x !== k); odswiezAuto(a);
+    };
+  });
+}
+
+function rysujCzesci(a) {
+  const lista = czesciAuta(a.id);
+  const n = naprawa(a);
+  $('#czesci').innerHTML = lista.length ? `<table><tr><th>Część</th><th class="n">Cena zł</th><th class="n">Szt.</th><th class="n">Razem</th><th>Status</th><th></th></tr>
+    ${lista.map(c => `<tr data-c="${c.id}"><td>${esc(c.nazwa)}${c.zestaw ? ' <span class="badge">zestaw</span>' : ''}${!c.cena ? ' <span class="badge warn">wyceń ręcznie</span>' : ''}</td>
+      <td class="n"><input data-p="cena" type="number" step="10" value="${esc(c.cena)}" style="width:90px"></td>
+      <td class="n"><input data-p="ilosc" type="number" min="1" value="${c.ilosc}" style="width:60px"></td>
+      <td class="n">${fmt(c.cena * c.ilosc)}</td>
+      <td><select data-p="status">${STATUSY_CZESCI.map(s => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
+      <td><button class="mini bad" data-usun>✕</button></td></tr>`).join('')}</table>` : '<p class="muted small">Brak części. Dodaj z cennika albo wpisz własną (cenę wpiszesz ręcznie).</p>';
+  $('#sumaNaprawy').innerHTML = `Części <b>${fmt(n.czesci)} zł</b> · lakiernik <b>${fmt(n.lakier)} zł</b> (${a.lakier_elementy || 0} × ${fmt(S.ust.lakier_element)} + polerowanie ${fmt(S.ust.polerowanie)}) · blacharz <b>${fmt(n.blacharz)} zł</b> · razem <b>${fmt(n.razem)} zł</b>`;
+  $('#czesci').querySelectorAll('tr[data-c]').forEach(tr => {
+    const c = S.czesci.find(x => x.id === tr.dataset.c);
+    tr.querySelectorAll('[data-p]').forEach(el => el.onchange = async () => {
+      const p = el.dataset.p, v = el.type === 'number' ? liczba(el.value) ?? (p === 'ilosc' ? 1 : 0) : el.value;
+      c[p] = v;
+      await sprawdz(sb.from('czesci').update({ [p]: v }).eq('id', c.id));
+      odswiezAuto(a);
+    });
+    tr.querySelector('[data-usun]').onclick = async () => {
+      await sprawdz(sb.from('czesci').delete().eq('id', c.id));
+      S.czesci = S.czesci.filter(x => x !== c); odswiezAuto(a);
+    };
+  });
+}
+
+// zdjęcia z portalu Atlantic Express (zrodlo atlantic-…): podpis z etapem
+const ETYKIETA_ZDJECIA = { 'atlantic-odbior': 'Atlantic: odbiór', 'atlantic-port': 'Atlantic: port USA', 'atlantic-zaladunek': 'Atlantic: załadunek',
+                           'atlantic-rozladunek': 'Atlantic: rozładunek', 'atlantic-czesci': 'Atlantic: części' };
+
+async function rysujZdjecia(a) {
+  const lista = zdjeciaAuta(a.id);
+  const urle = await urleZdjec(lista.map(z => z.sciezka));
+  if (urle[0]) $('#glFoto').style.backgroundImage = `url("${urle[0]}")`;
+  $('#zdjecia').innerHTML = lista.map((z, i) => `<div class="zdj ${z.w_ofercie ? '' : 'poza'}" data-z="${z.id}" style="background-image:url('${esc(urle[i])}')">
+    ${ETYKIETA_ZDJECIA[z.zrodlo] ? `<span class="zdj-etyk">${ETYKIETA_ZDJECIA[z.zrodlo]} · ${data(z.utworzono.slice(0, 10))}</span>` : ''}
+    <div class="akcje"><button data-o title="W ofercie dla klienta">${z.w_ofercie ? '⭐' : '☆'}</button>
+    <span>${i ? '<button data-g title="Ustaw jako główne">⬆</button>' : ''}<button data-u title="Usuń zdjęcie">🗑</button></span></div></div>`).join('') || '<p class="muted small">Brak zdjęć.</p>';
+  $('#zdjecia').querySelectorAll('.zdj').forEach((el, i) => {
+    const z = lista[i];
+    el.onclick = e => { if (e.target === el) oknoZdjecia(urle[i]); };
+    el.querySelector('[data-o]').onclick = async () => { z.w_ofercie = !z.w_ofercie; await sprawdz(sb.from('zdjecia').update({ w_ofercie: z.w_ofercie }).eq('id', z.id)); rysujZdjecia(a); };
+    el.querySelector('[data-u]').onclick = async () => {
+      if (!confirm('Usunąć to zdjęcie?')) return;
+      await sb.storage.from('zdjecia').remove([z.sciezka]);
+      await sprawdz(sb.from('zdjecia').delete().eq('id', z.id));
+      S.zdjecia = S.zdjecia.filter(x => x !== z); rysujZdjecia(a);
+    };
+    const g = el.querySelector('[data-g]');
+    if (g) g.onclick = async () => {
+      const nowa = [z, ...lista.filter(x => x !== z)];
+      nowa.forEach((x, j) => x.kolejnosc = j);
+      await Promise.all(nowa.map(x => sb.from('zdjecia').update({ kolejnosc: x.kolejnosc }).eq('id', x.id)));
+      S.zdjecia.sort((p, q) => p.kolejnosc - q.kolejnosc);
+      rysujZdjecia(a);
+    };
+  });
+}
+
+function okno(html) {
+  const m = document.createElement('div');
+  m.className = 'modal'; m.innerHTML = html;
+  m.onclick = e => { if (e.target === m) m.remove(); };
+  document.body.appendChild(m);
+  return m;
+}
+const oknoZdjecia = url => okno(`<img src="${esc(url)}" alt="">`);
+
+// ---------- oferta dla klienta (bez żadnych kosztów zakupu) ----------
+
+function tekstOferty(a) {
+  const status = a.etap === 'gotowe' ? '✅ Auto na miejscu, gotowe do odbioru'
+    : nrEtapu(a.etap) >= nrEtapu('port_ue') ? '🔧 Auto na miejscu, w przygotowaniu'
+    : a.eta ? `🚢 Auto w drodze, przypłynie ok. ${data(a.eta)}` : '🚢 Auto w drodze z USA';
+  return [
+    `🚗 ${a.nazwa.toUpperCase()}`,
+    a.rok || a.przebieg_km ? [a.rok && `📅 Rocznik: ${a.rok}`, a.przebieg_km && `📊 Przebieg: ${fmt(a.przebieg_km)} km`].filter(Boolean).join(' · ') : '',
+    a.vin ? `🔍 VIN: ${a.vin}` : '',
+    status,
+    a.cena_sprzedazy ? `💰 Cena: ${fmt(a.cena_sprzedazy)} zł brutto (faktura VAT)` : '💰 Cena: ',
+    '🔧 Możliwość kompleksowej naprawy, modyfikacji oraz serwisu.',
+    '📞 Daniel 736 768 158',
+  ].filter(Boolean).join('\n');
+}
+
+async function oknoOferty(a) {
+  const zdj = zdjeciaAuta(a.id).filter(z => z.w_ofercie);
+  const m = okno(`<div class="box"><h2>Oferta dla klienta</h2>
+    <p class="muted small">Bez kosztów zakupu. Tekst możesz poprawić, zapisze się przy aucie. Zdjęcia: oznaczone ⭐ (${zdj.length}).</p>
+    <textarea id="tekstOf" rows="10">${esc(a.opis_oferty || tekstOferty(a))}</textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="main" id="kopiujOf">Kopiuj tekst</button>
+      <button id="udostepnijOf" ${zdj.length ? '' : 'disabled'}>Udostępnij ze zdjęciami</button>
+      <button id="pobierzOf" ${zdj.length ? '' : 'disabled'}>Pobierz zdjęcia</button>
+      <button id="nowyOf" title="Ułóż tekst od nowa z aktualnych danych">Od nowa</button>
+      <button id="zamknijOf" style="margin-left:auto">Zamknij</button></div></div>`);
+  const tekst = () => m.querySelector('#tekstOf').value;
+  const zapisz = () => tekst() !== (a.opis_oferty || tekstOferty(a)) && zapiszAuto(a, { opis_oferty: tekst() });
+  const pliki = async () => {
+    const urle = await urleZdjec(zdj.map(z => z.sciezka));
+    return Promise.all(urle.map(async (u, i) => new File([await (await fetch(u)).blob()], `${a.nazwa.replace(/[^\w-]+/g, '_')}_${i + 1}.jpg`, { type: 'image/jpeg' })));
+  };
+  m.querySelector('#kopiujOf').onclick = async () => { await navigator.clipboard.writeText(tekst()); zapisz(); info('Skopiowano'); };
+  m.querySelector('#nowyOf').onclick = () => { m.querySelector('#tekstOf').value = tekstOferty(a); };
+  m.querySelector('#zamknijOf').onclick = () => { zapisz(); m.remove(); };
+  m.querySelector('#udostepnijOf').onclick = async () => {
+    zapisz(); info('Przygotowuję zdjęcia…');
+    const f = await pliki();
+    if (navigator.canShare && navigator.canShare({ files: f })) {
+      try { await navigator.share({ files: f, text: tekst() }); } catch {}
+    } else { await navigator.clipboard.writeText(tekst()); info('Ta przeglądarka nie udostępnia plików: tekst skopiowany, zdjęcia pobierz osobno'); }
+  };
+  m.querySelector('#pobierzOf').onclick = async () => {
+    info('Pobieram zdjęcia…');
+    for (const f of await pliki()) {
+      const l = document.createElement('a');
+      l.href = URL.createObjectURL(f); l.download = f.name; l.click();
+      setTimeout(() => URL.revokeObjectURL(l.href), 5000);
+    }
+  };
+}
+
+// ---------- ręczne dodanie auta ----------
+
+async function kursNbp(waluta) {
+  try {
+    const j = await (await fetch(`https://api.nbp.pl/api/exchangerates/rates/a/${waluta}/?format=json`)).json();
+    return Math.round((j.rates[0].mid + 0.02) * 10000) / 10000;  // NBP + 2 gr (tyle drożej sprzedaje bank)
+  } catch { return null; }
+}
+
+async function widokDodawania() {
+  szkielet(`<form class="box" id="nowe"><h2>Dodaj auto ręcznie</h2>
+    <p class="muted small">Najwygodniej dodawać auto przyciskiem „Kupiłem – dodaj do moich aut” w panelu kosztów na stronie lotu Copart/IAAI: wtedy koszty, dane i zdjęcia z aukcji wpiszą się same. Tu dodasz auto spoza aukcji albo uzupełnisz koszty ręcznie.</p>
+    <div class="pola">
+      <div><label>Kupione</label><select name="rodzaj"><option value="firma">na firmę</option><option value="klient" ${S.rodzaj === 'klient' ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
+      <div><label>Klient (imię, telefon)</label><input name="klient"></div>
+      <div><label>Nazwa *</label><input name="nazwa" required placeholder="2022 FORD EDGE SEL"></div>
+      <div><label>VIN</label><input name="vin"></div>
+      <div><label>Rocznik</label><input name="rok" type="number"></div>
+      <div><label>Przebieg (km)</label><input name="przebieg_km" type="number"></div>
+      <div><label>Link do aukcji</label><input name="link"></div>
+      <div><label>Data zakupu</label><input name="data_zakupu" type="date" value="${dzis()}"></div>
+      <div><label>Cena auta ($)</label><input name="cena" type="number" step="25"></div>
+      <div><label>Port w Europie</label><select name="port_ue"><option value="GDYNIA">Gdynia</option><option value="ROTTERDAM">Rotterdam</option></select></div>
+      <div><label>Kurs USD (NBP + 2 gr)</label><input name="kurs_usd" type="number" step="0.0001"></div>
+      <div><label>Kurs EUR (NBP + 2 gr)</label><input name="kurs_eur" type="number" step="0.0001"></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="main">Dodaj auto</button></div></form>`);
+  const f = $('#nowe');
+  // dla klienta: Rotterdam (klient odprawia się sam)
+  const rodzajZmiana = () => { const kl = f.rodzaj.value === 'klient'; f.klient.parentElement.style.display = kl ? '' : 'none'; if (kl) f.port_ue.value = 'ROTTERDAM'; };
+  f.rodzaj.onchange = rodzajZmiana; rodzajZmiana();
+  kursNbp('usd').then(k => { if (k && !f.kurs_usd.value) f.kurs_usd.value = k; });
+  kursNbp('eur').then(k => { if (k && !f.kurs_eur.value) f.kurs_eur.value = k; });
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const v = n => f[n].value.trim() || null;
+    const a = await sprawdz(sb.from('auta').insert({
+      rodzaj: v('rodzaj'), klient: v('rodzaj') === 'klient' ? v('klient') : null,
+      nazwa: v('nazwa'), vin: v('vin'), rok: liczba(v('rok')), przebieg_km: liczba(v('przebieg_km')), link: v('link'),
+      data_zakupu: v('data_zakupu') || dzis(), port_ue: v('port_ue'), kurs_usd: liczba(v('kurs_usd')), kurs_eur: liczba(v('kurs_eur')),
+      aukcja: /copart/i.test(v('link') || '') ? 'copart' : /iaai/i.test(v('link') || '') ? 'iaai' : null,
+    }).select().single());
+    const zakup = a.data_zakupu;
+    const linie = [
+      ['zakup', 'Cena auta', 'USD', liczba(v('cena')) || 0, zakup, zakup], ['zakup', 'Opłaty aukcyjne', 'USD', 0, zakup, zakup], ['zakup', 'Diler w USA', 'USD', 150, zakup, zakup],
+      ['transport', 'Transport lądowy w USA', 'USD', 0], ['transport', 'Transport morski', 'USD', 0],
+      ['odprawa', 'Cło', 'PLN', 0], ['odprawa', 'Akcyza', 'PLN', 0], ['odprawa', 'VAT importowy', 'PLN', 0, null, null, true],
+      ['odprawa', a.port_ue === 'ROTTERDAM' ? 'Odprawa w Holandii' : 'Odprawa + rozformowanie kontenera', a.port_ue === 'ROTTERDAM' ? 'EUR' : 'PLN', a.port_ue === 'ROTTERDAM' ? 500 : 2000],
+      ['odprawa', 'VAT od odprawy', a.port_ue === 'ROTTERDAM' ? 'EUR' : 'PLN', a.port_ue === 'ROTTERDAM' ? 115 : 460, null, null, true],
+    ];
+    // dla klienta: odprawa i akcyza jako dwie kwoty wpisywane ręcznie (bez wyliczeń i bez odliczania VAT)
+    if (a.rodzaj === 'klient') linie.splice(linie.findIndex(l => l[0] === 'odprawa'), Infinity, ['odprawa', 'Cło, VAT, odprawa (Rotterdam)', 'PLN', 0], ['odprawa', 'Akcyza', 'PLN', 0]);
+    S.koszty.push(...await sprawdz(sb.from('koszty').insert(linie.map(([grupa, nazwa, waluta, plan, termin, zaplacono, vat], i) =>
+      ({ auto_id: a.id, kolejnosc: i, grupa, nazwa, waluta, plan, termin: termin || null, zaplacono: zaplacono || null, vat: !!vat }))).select()));
+    S.auta.unshift(a);
+    location.hash = '#/auto/' + a.id;
+  };
+}
+
+// ---------- ustawienia ----------
+
+function widokUstawien() {
+  const u = S.ust;
+  szkielet(`<div class="box"><h2>Stawki</h2><div class="pola">
+      <div><label>Lakiernik: zł za element</label><input data-u="lakier_element" type="number" value="${esc(u.lakier_element)}"></div>
+      <div><label>Polerowanie całego auta (zł)</label><input data-u="polerowanie" type="number" value="${esc(u.polerowanie)}"></div>
+      <div><label>Termin płatności za transport (dni od załadunku)</label><input data-u="termin_transport_dni" type="number" value="${esc(u.termin_transport_dni)}"></div>
+    </div><p class="muted small">Transport: faktura przychodzi po zapakowaniu auta do kontenera, termin liczony od daty załadunku. Cło, VAT, akcyza i odprawa: termin w dniu przypłynięcia (ETA), bo płacisz od razu po fakturze. Termin wpisany ręcznie przy pozycji ma pierwszeństwo.</p></div>
+    <div class="box"><h2>Atlantic Express</h2><p class="small">${esc(opisAtlantic().tekst)}</p>
+      <p class="muted small">Rozszerzenie co 3 godziny czyta portal spedytora (z Twojej sesji w Chrome) i dopasowuje zamówienia po VIN: wpisuje datę załadunku, przypłynięcie (ETA), kontener, armatora, port i etap, a faktury Atlantic dodaje do kosztów transportu z kwotą i terminem płatności. Wyliczony wcześniej transport jest wtedy oznaczany jako zastąpiony fakturą.</p></div>
+    <div class="box"><h2>Cennik części</h2><div class="tab"><table><tr><th>Część</th><th class="n">Cena zł</th><th>Zestaw stały</th><th></th></tr>
+      ${S.cennik.map(c => `<tr data-id="${c.id}"><td><input data-c="nazwa" value="${esc(c.nazwa)}"></td><td class="n"><input data-c="cena" type="number" value="${esc(c.cena)}" style="width:100px"></td>
+        <td><input data-c="zestaw" type="checkbox" ${c.zestaw ? 'checked' : ''}></td><td><button class="mini bad" data-usun>✕</button></td></tr>`).join('')}
+      </table></div><div class="row" style="margin-top:8px"><button id="nowaPoz">+ Dodaj pozycję</button></div></div>
+    <div class="box"><h2>Konto</h2><div class="row"><input id="noweHaslo" type="password" placeholder="Nowe hasło (min. 8 znaków)" style="max-width:260px" autocomplete="new-password">
+      <button id="zmienHaslo">Zmień hasło</button><button id="wyloguj" style="margin-left:auto">Wyloguj</button></div></div>`);
+  document.querySelectorAll('[data-u]').forEach(el => el.onchange = async () => {
+    S.ust[el.dataset.u] = liczba(el.value) ?? 0;
+    await sprawdz(sb.from('ustawienia').upsert({ klucz: el.dataset.u, wartosc: S.ust[el.dataset.u] }));
+    info('Zapisano');
+  });
+  document.querySelectorAll('tr[data-id]').forEach(tr => {
+    const c = S.cennik.find(x => String(x.id) === tr.dataset.id);
+    tr.querySelectorAll('[data-c]').forEach(el => el.onchange = async () => {
+      const p = el.dataset.c, v = p === 'zestaw' ? el.checked : p === 'cena' ? liczba(el.value) ?? 0 : el.value.trim();
+      if (p === 'nazwa' && !v) return;
+      c[p] = v; await sprawdz(sb.from('cennik_czesci').update({ [p]: v }).eq('id', c.id)); info('Zapisano');
+    });
+    tr.querySelector('[data-usun]').onclick = async () => {
+      if (!confirm(`Usunąć „${c.nazwa}” z cennika?`)) return;
+      await sprawdz(sb.from('cennik_czesci').delete().eq('id', c.id));
+      S.cennik = S.cennik.filter(x => x !== c); widokUstawien();
+    };
+  });
+  $('#nowaPoz').onclick = async () => {
+    S.cennik.push(await sprawdz(sb.from('cennik_czesci').insert({ nazwa: 'Nowa część', cena: 0, kolejnosc: 99 }).select().single()));
+    widokUstawien();
+  };
+  $('#zmienHaslo').onclick = async () => {
+    const h = $('#noweHaslo').value;
+    if (h.length < 8) { info('Hasło musi mieć min. 8 znaków'); return; }
+    const { error } = await sb.auth.updateUser({ password: h });
+    info(error ? 'Błąd: ' + error.message : 'Hasło zmienione');
+    $('#noweHaslo').value = '';
+  };
+  $('#wyloguj').onclick = async () => { await sb.auth.signOut(); widokLogowania(); };
+}
+
+// ---------- start ----------
+
+function trasa() {
+  const h = location.hash.replace(/^#\/?/, '');
+  window.scrollTo(0, 0);
+  if (h.startsWith('auto/')) widokAuta(h.slice(5));
+  else if (h === 'dodaj') widokDodawania();
+  else if (h === 'transport') widokTransportu();
+  else if (h === 'ustawienia') widokUstawien();
+  else widokListy();
+}
+
+async function start() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { widokLogowania(); return; }
+  try { await wczytaj(); } catch { return; }
+  if (!S.ust.lakier_element && !S.cennik.length) {
+    $('#app').innerHTML = '<main><div class="box">To konto nie ma dostępu do danych. <button id="wyl">Wyloguj</button></div></main>';
+    $('#wyl').onclick = async () => { await sb.auth.signOut(); widokLogowania(); };
+    return;
+  }
+  window.onhashchange = trasa;
+  trasa();
+}
+start();

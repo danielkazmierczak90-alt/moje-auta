@@ -1,0 +1,119 @@
+-- Schemat bazy „Moje auta” (Supabase). Dostęp tylko dla adresów z tabeli dostep (wpisywanych osobno, poza tym plikiem).
+-- Uruchamiany przez Management API (/database/query); można go puścić ponownie – nie kasuje danych.
+
+create table if not exists public.dostep (email text primary key);
+alter table public.dostep enable row level security;  -- bez polityk: niewidoczna przez API
+
+create or replace function public.ma_dostep() returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.dostep where lower(email) = lower(auth.jwt() ->> 'email'))
+$$;
+
+create table if not exists public.auta (
+  id uuid primary key default gen_random_uuid(),
+  utworzono timestamptz not null default now(),
+  aukcja text,                 -- copart | iaai | inne
+  lot text,
+  link text,
+  vin text,
+  nazwa text not null,
+  rok int,
+  marka text,
+  model text,
+  przebieg_km int,
+  uszkodzenie text,
+  stan_auta text,
+  placowka text,
+  port_usa text,
+  port_ue text not null default 'GDYNIA',   -- GDYNIA | ROTTERDAM
+  data_zakupu date not null default current_date,
+  kurs_usd numeric,
+  kurs_eur numeric,
+  etap text not null default 'kupione',
+  kontener text,
+  armator text,
+  data_zaladunku date,
+  eta date,
+  lakier_elementy int not null default 0,
+  blacharz numeric not null default 0,
+  cena_sprzedazy numeric,      -- brutto, zł
+  data_sprzedazy date,
+  opis_oferty text,
+  notatka text,
+  dane jsonb
+);
+alter table public.auta add column if not exists rodzaj text not null default 'firma';  -- firma | klient (klient odprawia się sam, Rotterdam)
+alter table public.auta add column if not exists klient text;  -- dla kogo (imię, telefon)
+
+create table if not exists public.koszty (
+  id uuid primary key default gen_random_uuid(),
+  auto_id uuid not null references public.auta on delete cascade,
+  kolejnosc int not null default 0,
+  grupa text not null,         -- zakup | transport | odprawa | polska | inne
+  nazwa text not null,
+  waluta text not null default 'PLN',   -- USD | EUR | PLN
+  plan numeric not null default 0,      -- wyliczone przy zakupie
+  faktycznie numeric,                   -- z faktury (puste = jak plan)
+  vat boolean not null default false,   -- VAT do odliczenia (nie wchodzi w koszt netto)
+  termin date,
+  zaplacono date,
+  zewn text                             -- identyfikator z zewnątrz (np. faktura Atlantic: atl:<nr>:<VIN>)
+);
+alter table public.koszty add column if not exists zewn text;
+create unique index if not exists koszty_zewn on public.koszty (zewn) where zewn is not null;
+create index if not exists koszty_auto on public.koszty (auto_id);
+
+create table if not exists public.czesci (
+  id uuid primary key default gen_random_uuid(),
+  auto_id uuid not null references public.auta on delete cascade,
+  kolejnosc int not null default 0,
+  nazwa text not null,
+  cena numeric not null default 0,      -- zł za sztukę
+  ilosc int not null default 1,
+  zestaw boolean not null default false,
+  status text not null default 'do zamówienia',   -- do zamówienia | zamówiona | jest
+  notatka text
+);
+create index if not exists czesci_auto on public.czesci (auto_id);
+
+create table if not exists public.cennik_czesci (
+  id bigint generated always as identity primary key,
+  nazwa text not null,
+  cena numeric not null,
+  zestaw boolean not null default false,
+  kolejnosc int not null default 0
+);
+
+create table if not exists public.zdjecia (
+  id uuid primary key default gen_random_uuid(),
+  auto_id uuid not null references public.auta on delete cascade,
+  sciezka text not null,
+  zrodlo text not null default 'moje',  -- aukcja | moje
+  kolejnosc int not null default 0,
+  w_ofercie boolean not null default true,
+  utworzono timestamptz not null default now()
+);
+create index if not exists zdjecia_auto on public.zdjecia (auto_id);
+
+create table if not exists public.ustawienia (klucz text primary key, wartosc jsonb not null);
+insert into public.ustawienia values
+  ('lakier_element', '600'), ('polerowanie', '400'), ('termin_transport_dni', '10')
+on conflict do nothing;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['auta','koszty','czesci','cennik_czesci','zdjecia','ustawienia'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists tylko_my on public.%I', t);
+    execute format('create policy tylko_my on public.%I for all to authenticated using (public.ma_dostep()) with check (public.ma_dostep())', t);
+    execute format('revoke all on public.%I from anon', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+  end loop;
+end $$;
+
+-- zdjęcia: prywatny kubeł, tylko my
+insert into storage.buckets (id, name, public) values ('zdjecia', 'zdjecia', false) on conflict (id) do nothing;
+drop policy if exists zdjecia_tylko_my on storage.objects;
+create policy zdjecia_tylko_my on storage.objects for all to authenticated
+  using (bucket_id = 'zdjecia' and public.ma_dostep()) with check (bucket_id = 'zdjecia' and public.ma_dostep());
