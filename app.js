@@ -291,7 +291,7 @@ function kartaAuta(a) {
     ${dlaKlienta(a) ? `${a.klient ? `<div class="small">👤 ${esc(a.klient)}</div>` : ''}<div class="kwota"><span>Koszty</span><b>${fmt(b.zVat)} zł</b></div>`
                     : `<div class="kwota"><span>Pod domem, brutto</span><b>${fmt(b.zVat)} zł</b></div>${maNaprawe(a)
                         ? `<div class="kwota"><span>Naprawiony, brutto</span><b>${fmt(b.zVat + b.naprawa.razem)} zł</b></div>` : ''}`}
-    ${b.marza != null ? `<div class="small">${dlaKlienta(a) ? 'Klient płaci' : 'Sprzedaż'} ${fmt(a.cena_sprzedazy)} zł · ${dlaKlienta(a) ? 'zysk' : 'marża'} <b class="${b.marza >= 0 ? 'plus' : 'minus'}">${fmt(b.marza)} zł</b></div>` : ''}
+    ${b.marza != null ? `<div class="small">${dlaKlienta(a) ? 'Klient płaci' : rozliczenieBrutto(a) ? 'Umowa KS' : 'Sprzedaż'} ${fmt(a.cena_sprzedazy)} zł · ${dlaKlienta(a) || rozliczenieBrutto(a) ? 'zysk' : 'marża'} <b class="${b.marza >= 0 ? 'plus' : 'minus'}">${fmt(b.marza)} zł</b></div>` : ''}
   </div></a>`;
 }
 
@@ -363,6 +363,7 @@ function widokWynikow() {
              proc: b.marza != null && b.razemNetto ? b.marza / b.razemNetto * 100 : null };
   }).sort((x, y) => (y.a.data_sprzedazy || '').localeCompare(x.a.data_sprzedazy || ''));
   const wTrakcie = auta.filter(a => a.etap !== 'sprzedane').map(a => ({ a, b: bilans(a), dni: -dniDo(a.data_zakupu) }));
+  const ks = sprzedane.length > 0 && sprzedane.some(x => rozliczenieBrutto(x.a));  // umowy KS: zysk brutto, nie marża netto
   const zMarza = sprzedane.filter(x => x.b.marza != null), zDniami = sprzedane.filter(x => x.dni != null);
   const suma = zMarza.reduce((s, x) => s + x.b.marza, 0);
   const srednia = (l, f) => l.length ? l.reduce((s, x) => s + f(x), 0) / l.length : null;
@@ -376,18 +377,18 @@ function widokWynikow() {
     <div class="chips" style="margin-bottom:14px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów</span></div>
     <div class="grid" style="margin-bottom:14px">
       ${kafel('Sprzedanych aut', sprzedane.length)}
-      ${kafel(kl ? 'Zysk razem' : 'Marża netto razem', zl(zMarza.length ? suma : null), suma >= 0 ? 'plus' : 'minus')}
-      ${kafel(kl ? 'Średni zysk na aucie' : 'Średnia marża na aucie', zl(sr))}
-      ${kafel('Średnia marża %', srProc == null ? '—' : fmt(srProc, 1) + ' %')}
+      ${kafel(kl || ks ? 'Zysk razem' : 'Marża netto razem', zl(zMarza.length ? suma : null), suma >= 0 ? 'plus' : 'minus')}
+      ${kafel(kl || ks ? 'Średni zysk na aucie' : 'Średnia marża na aucie', zl(sr))}
+      ${kafel(kl || ks ? 'Średni zysk %' : 'Średnia marża %', srProc == null ? '—' : fmt(srProc, 1) + ' %')}
       ${kafel('Średnio od zakupu do sprzedaży', srDni == null ? '—' : fmt(srDni) + ' dni')}
       ${kafel('Auta w trakcie', wTrakcie.length)}
       ${kafel('Zapłacone za auta w trakcie', zl(wTrakcie.reduce((s, x) => s + x.b.zaplacono, 0)))}
       ${kafel('Pełny koszt aut w trakcie', zl(wTrakcie.reduce((s, x) => s + x.b.zVat + x.b.naprawa.razem, 0)))}
     </div>
     <div class="box"><h2>Sprzedane auta</h2>${sprzedane.length ? `<div class="tab"><table>
-      <tr><th>Auto</th><th>Zakup</th><th>Sprzedaż</th><th class="n">Dni</th><th class="n">Koszt${kl ? '' : ' netto'}</th><th class="n">${kl ? 'Klient zapłacił' : 'Sprzedaż brutto'}</th><th class="n">${kl ? 'Zysk' : 'Marża'}</th><th class="n">%</th></tr>
+      <tr><th>Auto</th><th>Zakup</th><th>Sprzedaż</th><th class="n">Dni</th><th class="n">Koszt${kl || ks ? '' : ' netto'}</th><th class="n">${kl ? 'Klient zapłacił' : ks ? 'Sprzedaż' : 'Sprzedaż brutto'}</th><th class="n">${kl || ks ? 'Zysk' : 'Marża'}</th><th class="n">%</th></tr>
       ${sprzedane.map(x => `<tr><td><a href="#/auto/${x.a.id}">${esc(ladnaNazwa(x.a))}</a></td><td>${data(x.a.data_zakupu)}</td><td>${data(x.a.data_sprzedazy) || '<span class="muted">brak daty</span>'}</td>
-        <td class="n">${x.dni ?? ''}</td><td class="n">${fmt(x.b.razemNetto)}</td><td class="n">${x.a.cena_sprzedazy ? fmt(x.a.cena_sprzedazy) : '—'}</td>
+        <td class="n">${x.dni ?? ''}</td><td class="n">${fmt(x.b.razemNetto)}${rozliczenieBrutto(x.a) ? ' <span class="badge" title="Umowa kupna-sprzedaży: kwoty brutto">KS</span>' : ''}</td><td class="n">${x.a.cena_sprzedazy ? fmt(x.a.cena_sprzedazy) : '—'}</td>
         <td class="n ${x.b.marza >= 0 ? 'plus' : 'minus'}">${x.b.marza != null ? fmt(x.b.marza) : '—'}</td><td class="n">${x.proc != null ? fmt(x.proc, 1) : ''}</td></tr>`).join('')}
     </table></div>` : '<p class="muted small">Jeszcze nic nie sprzedano. Auto trafia tu po ustawieniu etapu „Sprzedane” (z ceną i datą sprzedaży).</p>'}</div>
     ${Object.keys(mies).length ? `<div class="box"><h2>Po miesiącach</h2><div class="tab"><table><tr><th>Miesiąc</th><th class="n">Aut</th><th class="n">${kl ? 'Zysk' : 'Marża'}</th></tr>
@@ -427,6 +428,7 @@ function widokAuta(id) {
         <div class="pola" style="margin-top:10px">
           <div><label>Etap</label><select data-a="etap">${ETAPY.map(([k, n]) => `<option value="${k}" ${a.etap === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
           <div><label>Port w Europie</label><select data-a="port_ue"><option value="GDYNIA">Gdynia</option><option value="ROTTERDAM" ${a.port_ue === 'ROTTERDAM' ? 'selected' : ''}>Rotterdam</option></select></div>
+          ${dlaKlienta(a) ? '' : `<div><label>Sprzedaż</label><select id="umowa"><option value="vat">faktura VAT (marża netto)</option><option value="brutto" ${rozliczenieBrutto(a) ? 'selected' : ''}>umowa KS (brutto)</option></select></div>`}
           <div><label>Kupione</label><select data-a="rodzaj"><option value="firma">na firmę</option><option value="klient" ${dlaKlienta(a) ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
           ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
         </div>
@@ -436,7 +438,7 @@ function widokAuta(id) {
     </div>
     <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
       <div class="pola" style="margin-top:10px">${dlaKlienta(a) ? pole('cena_sprzedazy', 'Klient płaci łącznie (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data rozliczenia', 'date')
-        : pole('cena_sprzedazy', 'Cena sprzedaży brutto (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data sprzedaży', 'date')}</div>
+        : pole('cena_sprzedazy', rozliczenieBrutto(a) ? 'Cena sprzedaży – umowa KS (zł)' : 'Cena sprzedaży brutto, faktura VAT (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data sprzedaży', 'date')}</div>
       ${dlaKlienta(a) ? '<p class="muted small">Auto klienta: cło, VAT i odprawę oraz akcyzę wpisujesz ręcznie w kosztach (kwoty z odprawy i z urzędu).</p>' : ''}</div>
     <div class="box"><h2>Transport</h2><div class="pola">
       ${pole('kontener', 'Numer kontenera')}
@@ -489,6 +491,12 @@ function widokAuta(id) {
     location.hash = '#/';
   };
   $('#oferta').onclick = () => oknoOferty(a);
+  if ($('#umowa')) $('#umowa').onchange = async e => {  // sposób sprzedaży zapisany w dane.rozliczenie
+    const dane = { ...(a.dane || {}) };
+    if (e.target.value === 'brutto') dane.rozliczenie = 'brutto'; else delete dane.rozliczenie;
+    await zapiszAuto(a, { dane });
+    widokAuta(a.id);
+  };
   $('#dodajKoszt').onclick = async () => {
     const k = await sprawdz(sb.from('koszty').insert({ auto_id: a.id, grupa: $('#grupaKosztu').value, nazwa: 'Nowy koszt', waluta: 'PLN', plan: 0, kolejnosc: kosztyAuta(a.id).length + 100 }).select().single());
     S.koszty.push(k); odswiezAuto(a);
@@ -570,6 +578,11 @@ function odswiezAuto(a) {
   $('#podsum').innerHTML = dlaKlienta(a)
     ? kafel('Koszty razem', fmt(b.zVat) + ' zł') + kafel('Zapłacono', fmt(b.zaplacono) + ' zł') + kafel('Do zapłaty', fmt(b.zVat - b.zaplacono) + ' zł')
       + (b.marza != null ? kafel('Zysk', fmt(b.marza) + ' zł', b.marza >= 0 ? 'plus' : 'minus') : '')
+    : rozliczenieBrutto(a)
+    ? kafel('Koszt zakupu (brutto)', fmt(b.zVat) + ' zł') + kafel('Części i naprawa', fmt(b.naprawa.razem) + ' zł')
+      + kafel('Razem koszt (brutto)', fmt(b.razemNetto) + ' zł') + kafel('Zapłacono', fmt(b.zaplacono) + ' zł')
+      + (b.marza != null ? kafel('Zysk (umowa KS)', fmt(b.marza) + ' zł', b.marza >= 0 ? 'plus' : 'minus')
+                          : kafel('Sprzedaj min. za', fmt(b.razemNetto) + ' zł', 'muted'))
     : kafel('Koszt pod domem z VAT', fmt(b.zVat) + ' zł') + kafel('Koszt bez VAT', fmt(b.bezVat) + ' zł')
     + kafel('Naprawa', fmt(b.naprawa.razem) + ' zł') + kafel('Razem netto', fmt(b.razemNetto) + ' zł')
     + kafel('Zapłacono', fmt(b.zaplacono) + ' zł')
@@ -790,7 +803,7 @@ function tekstOferty(a) {
   const uszk = tlumacz(a.uszkodzenie, USZKODZENIA), stan = tlumacz(a.stan_auta, STANY_AUTA);
   const linie = [
     `🚘 ${nazwaAuta(a)}${a.rok ? ' ' + a.rok : ''}`,
-    `💰 ${a.cena_sprzedazy ? fmt(a.cena_sprzedazy) + ' zł' : '… zł'} brutto, faktura VAT`,
+    `💰 ${a.cena_sprzedazy ? fmt(a.cena_sprzedazy) + ' zł' : '… zł'}${rozliczenieBrutto(a) ? ', umowa kupna-sprzedaży' : ' brutto, faktura VAT'}`,
     dostepnosc,
     '',
     a.przebieg_km ? `📊 Przebieg: ${fmt(Math.round(a.przebieg_km / 1000))} tys. km` : null,
