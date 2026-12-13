@@ -450,7 +450,7 @@ function widokAuta(id) {
       <div id="sumaNaprawy" class="small" style="margin-top:8px"></div></div>
     <div class="box"><h2>Zdjęcia</h2><div class="zdjecia" id="zdjecia"></div>
       <div class="row" style="margin-top:10px"><label class="btn" style="margin:0;color:var(--text);font-size:15px">+ Dodaj zdjęcia<input id="pliki" type="file" accept="image/*" multiple hidden></label>
-      <span class="muted small">⭐ = zdjęcie idzie do oferty dla klienta. Pierwsze zdjęcie jest główne.</span></div></div>
+      <span class="muted small">Kliknij ☆, żeby dodać zdjęcie do oferty dla klienta (⭐ = w ofercie). Pierwsze zdjęcie jest główne.</span></div></div>
     <div class="box"><h2>Dokumenty</h2><div id="dokStan" class="chips" style="margin-bottom:8px"></div><div class="tab" id="dokumenty"></div>
       <div class="row" style="margin-top:10px"><select id="dokRodzaj" style="width:auto">${Object.entries(RODZAJE_DOK).map(([k, n]) => `<option value="${k}">${n}</option>`).join('')}</select>
       <label class="btn" style="margin:0;color:var(--text);font-size:15px">+ Dodaj dokument<input id="dokPliki" type="file" accept="application/pdf,image/*,.doc,.docx,.xls,.xlsx" multiple hidden></label>
