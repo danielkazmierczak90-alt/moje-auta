@@ -707,7 +707,7 @@ async function rysujZdjecia(a) {
     <span>${i ? '<button data-g title="Ustaw jako główne">⬆</button>' : ''}<button data-u title="Usuń zdjęcie">🗑</button></span></div></div>`).join('') || '<p class="muted small">Brak zdjęć.</p>';
   $('#zdjecia').querySelectorAll('.zdj').forEach((el, i) => {
     const z = lista[i];
-    el.onclick = e => { if (e.target === el) oknoZdjecia(urle[i]); };
+    el.onclick = e => { if (e.target === el) oknoZdjecia(lista.map((z, j) => ({ url: urle[j], podpis: ETYKIETA_ZDJECIA[z.zrodlo] || '' })), i); };
     el.querySelector('[data-o]').onclick = async () => { z.w_ofercie = !z.w_ofercie; await sprawdz(sb.from('zdjecia').update({ w_ofercie: z.w_ofercie }).eq('id', z.id)); rysujZdjecia(a); };
     el.querySelector('[data-u]').onclick = async () => {
       if (!confirm('Usunąć to zdjęcie?')) return;
@@ -733,7 +733,33 @@ function okno(html) {
   document.body.appendChild(m);
   return m;
 }
-const oknoZdjecia = url => okno(`<img src="${esc(url)}" alt="">`);
+// Galeria zdjęć auta: strzałki ‹ › i klawisze ← →, przesunięcie palcem na telefonie, Esc / ✕ / klik w tło zamyka.
+function oknoZdjecia(zdjecia, start) {
+  let i = start;
+  const m = okno(`<div class="galeria"><img alt=""><button class="gal-zamknij" title="Zamknij (Esc)">✕</button>
+    <button class="gal-strz lewo" title="Poprzednie (←)">‹</button><button class="gal-strz prawo" title="Następne (→)">›</button>
+    <div class="gal-opis"></div></div>`);
+  const img = m.querySelector('img'), opis = m.querySelector('.gal-opis');
+  const pokaz = () => {
+    img.src = zdjecia[i].url;
+    opis.textContent = `${i + 1} / ${zdjecia.length}${zdjecia[i].podpis ? ' · ' + zdjecia[i].podpis : ''}`;
+    for (const j of [i - 1, i + 1]) if (zdjecia[(j + zdjecia.length) % zdjecia.length]) new Image().src = zdjecia[(j + zdjecia.length) % zdjecia.length].url;  // sąsiednie od razu w pamięci
+  };
+  const idz = d => { i = (i + d + zdjecia.length) % zdjecia.length; pokaz(); };
+  const zamknij = () => { m.remove(); document.removeEventListener('keydown', klawisz); };
+  const klawisz = e => { if (!m.isConnected) return document.removeEventListener('keydown', klawisz);  // okno zamknięte zmianą widoku
+    if (e.key === 'ArrowLeft') idz(-1); else if (e.key === 'ArrowRight') idz(1); else if (e.key === 'Escape') zamknij(); };
+  document.addEventListener('keydown', klawisz);
+  m.onclick = e => { if (e.target === m || e.target.classList.contains('galeria')) zamknij(); };
+  m.querySelector('.lewo').onclick = () => idz(-1);
+  m.querySelector('.prawo').onclick = () => idz(1);
+  m.querySelector('.gal-zamknij').onclick = zamknij;
+  let x0 = null;  // przesunięcie palcem
+  img.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+  img.addEventListener('touchend', e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 40) idz(dx < 0 ? 1 : -1); x0 = null; });
+  if (zdjecia.length < 2) m.querySelectorAll('.gal-strz').forEach(b => b.style.display = 'none');
+  pokaz();
+}
 
 // ---------- oferta dla klienta (bez żadnych kosztów zakupu) ----------
 

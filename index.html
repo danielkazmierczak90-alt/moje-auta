@@ -121,6 +121,14 @@ tr.szczeg td:first-child { padding-left: 28px; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 20; }
 .modal .box { width: min(640px, 100%); max-height: 90vh; overflow: auto; margin: 0; }
 .modal img { max-width: 100%; max-height: 85vh; border-radius: 7px; }
+.galeria { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.galeria img { max-width: 100%; max-height: calc(100vh - 80px); border-radius: 7px; user-select: none; }
+.gal-strz, .gal-zamknij { position: absolute; border: 0; background: rgba(0,0,0,.55); color: #fff; border-radius: 50%; cursor: pointer; }
+.gal-strz { top: 50%; transform: translateY(-50%); width: 48px; height: 48px; font-size: 30px; line-height: 1; padding: 0 0 4px; }
+.gal-strz.lewo { left: 4px; } .gal-strz.prawo { right: 4px; }
+.gal-strz:hover, .gal-zamknij:hover { background: rgba(0,0,0,.8); }
+.gal-zamknij { top: 4px; right: 4px; width: 40px; height: 40px; font-size: 18px; padding: 0; }
+.gal-opis { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.6); color: #fff; font-size: 13px; padding: 3px 10px; border-radius: 99px; white-space: nowrap; }
 .logowanie { max-width: 360px; margin: 12vh auto; }
 .blad { color: var(--bad); }
 .tr-lista { padding: 0 14px; }
