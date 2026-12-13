@@ -180,3 +180,55 @@ $$;
 drop policy if exists zdjecia_oferta on storage.objects;
 create policy zdjecia_oferta on storage.objects for select to anon
   using (bucket_id = 'zdjecia' and public.plik_publiczny(name));
+
+-- ---------- strona: dwie ceny, rezerwacja, zapytania z formularzy (2026-12-13) ----------
+-- cena_sprzedazy = cena „na gotowo” (po naprawie, gotowe do rejestracji); cena_do_naprawy = auto w stanie z aukcji, odprawione.
+alter table public.auta add column if not exists cena_do_naprawy numeric;   -- brutto, zł; puste = nie podajemy na stronie
+alter table public.auta add column if not exists zarezerwowane boolean not null default false;
+
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', a.przebieg_km,
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue,
+    'eta', a.eta, 'cena', a.cena_sprzedazy, 'cena_do_naprawy', a.cena_do_naprawy, 'zarezerwowane', a.zarezerwowane,
+    'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.kolejnosc, z.utworzono), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.data_zakupu desc), '[]')
+  from public.auta a
+  where a.na_stronie and a.rodzaj = 'firma' and a.etap <> 'sprzedane'
+$$;
+
+-- Zapytania z formularzy strony (szukam auta, link z aukcji, oddzwonienie, powiadomienie o przyjeździe, finansowanie, pytanie o auto).
+-- Anon NIE ma dostępu do tabeli: wysyła tylko przez wyslij_zapytanie() (sprawdza pola, auto musi być na stronie, limit na godzinę).
+create table if not exists public.zapytania (
+  id uuid primary key default gen_random_uuid(),
+  utworzono timestamptz not null default now(),
+  typ text not null,            -- szukam | aukcja | oddzwon | powiadom | finansowanie | auto
+  auto_id uuid references public.auta on delete set null,
+  imie text,
+  telefon text not null,
+  tresc text,
+  zalatwione boolean not null default false
+);
+alter table public.zapytania enable row level security;
+drop policy if exists tylko_my on public.zapytania;
+create policy tylko_my on public.zapytania for all to authenticated using (public.ma_dostep()) with check (public.ma_dostep());
+revoke all on public.zapytania from anon;
+grant select, insert, update, delete on public.zapytania to authenticated;
+
+create or replace function public.wyslij_zapytanie(typ text, telefon text, imie text default null, tresc text default null, auto_id uuid default null)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+begin
+  if typ not in ('szukam', 'aukcja', 'oddzwon', 'powiadom', 'finansowanie', 'auto') then raise exception 'zły typ'; end if;
+  if length(regexp_replace(coalesce(telefon, ''), '\D', '', 'g')) not between 9 and 15 or length(telefon) > 30 then raise exception 'zły telefon'; end if;
+  if length(coalesce(imie, '')) > 80 or length(coalesce(tresc, '')) > 2000 then raise exception 'za długie'; end if;
+  if auto_id is not null and not exists (select 1 from public.auta a where a.id = wyslij_zapytanie.auto_id and a.na_stronie and a.rodzaj = 'firma' and a.etap <> 'sprzedane')
+    then raise exception 'nie ma auta'; end if;
+  if (select count(*) from public.zapytania z where z.utworzono > now() - interval '1 hour') >= 30 then raise exception 'limit'; end if;
+  insert into public.zapytania (typ, telefon, imie, tresc, auto_id)
+  values (typ, trim(telefon), nullif(trim(imie), ''), nullif(trim(tresc), ''), auto_id);
+end $$;
+revoke all on function public.wyslij_zapytanie(text, text, text, text, uuid) from public;
+grant execute on function public.wyslij_zapytanie(text, text, text, text, uuid) to anon, authenticated;

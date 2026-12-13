@@ -58,7 +58,7 @@ const dlaKlienta = a => a.rodzaj === 'klient';
 const autaRodzaju = () => S.auta.filter(a => (a.rodzaj || 'firma') === S.rodzaj);
 
 async function wczytaj() {
-  const [auta, koszty, czesci, zdjecia, cennik, ust, dokumenty] = await Promise.all([
+  const [auta, koszty, czesci, zdjecia, cennik, ust, dokumenty, zapytania] = await Promise.all([
     sprawdz(sb.from('auta').select('*').order('data_zakupu', { ascending: false })),
     sprawdz(sb.from('koszty').select('*').order('kolejnosc')),
     sprawdz(sb.from('czesci').select('*').order('kolejnosc')),
@@ -66,8 +66,9 @@ async function wczytaj() {
     sprawdz(sb.from('cennik_czesci').select('*').order('kolejnosc')),
     sprawdz(sb.from('ustawienia').select('*')),
     sprawdz(sb.from('dokumenty').select('*').order('utworzono')),
+    sprawdz(sb.from('zapytania').select('*').order('utworzono', { ascending: false }).limit(300)),
   ]);
-  Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, dokumenty, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
+  Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, dokumenty, zapytania, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
 }
 
 const kosztyAuta = id => S.koszty.filter(k => k.auto_id === id);
@@ -266,7 +267,7 @@ function szkielet(tresc) {
   const h = (w => w === 'auto' ? '' : w)(location.hash.replace(/^#\/?/, '').split('/')[0]);  // strona auta podświetla „Auta”
   const link = (adres, nazwa) => `<a href="#/${adres}" class="${h === adres ? 'on' : ''}">${nazwa}</a>`;
   $('#app').innerHTML = `<header><div class="in"><a href="#/" class="logo">🚗 Moje auta</a>
-    <nav>${link('', 'Auta')}${link('transport', 'Transport')}${link('wyniki', 'Wyniki')}${link('ustawienia', 'Ustawienia')}</nav>
+    <nav>${link('', 'Auta')}${link('transport', 'Transport')}${link('wyniki', 'Wyniki')}${link('zapytania', 'Zapytania' + (otwarteZapytania() ? ` <span class="badge bad">${otwarteZapytania()}</span>` : ''))}${link('ustawienia', 'Ustawienia')}</nav>
     <a href="#/dodaj" class="btn main dodaj">+ Dodaj auto</a></div></header><main>${tresc}</main>`;
 }
 
@@ -550,12 +551,14 @@ function widokAuta(id) {
           ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
         </div>
         <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button class="bad" id="usun">Usuń auto</button>
-          ${dlaKlienta(a) ? '' : `<label class="small" title="Pokazuj auto na stronie dla klientów (bez VIN, lotu i kosztów)"><input type="checkbox" data-a="na_stronie" ${a.na_stronie ? 'checked' : ''}> Na stronie dla klientów</label>`}</div>
+          ${dlaKlienta(a) ? '' : `<label class="small" title="Pokazuj auto na stronie dla klientów (bez VIN, lotu i kosztów)"><input type="checkbox" data-a="na_stronie" ${a.na_stronie ? 'checked' : ''}> Na stronie dla klientów</label>
+          <label class="small" title="Na stronie auto ma znaczek „Rezerwacja”"><input type="checkbox" data-a="zarezerwowane" ${a.zarezerwowane ? 'checked' : ''}> Zarezerwowane</label>`}</div>
       </div>
     </div>
     <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
       <div class="pola" style="margin-top:10px">${dlaKlienta(a) ? pole('cena_sprzedazy', 'Klient płaci łącznie (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data rozliczenia', 'date')
-        : pole('cena_sprzedazy', rozliczenieBrutto(a) ? 'Cena sprzedaży – umowa KS (zł)' : 'Cena sprzedaży brutto, faktura VAT (zł)', 'number', 'step="500"') + pole('data_sprzedazy', 'Data sprzedaży', 'date')}</div>
+        : pole('cena_sprzedazy', rozliczenieBrutto(a) ? 'Cena sprzedaży – umowa KS (zł)' : 'Cena sprzedaży brutto, faktura VAT (zł)', 'number', 'step="500" title="Na stronie dla klientów: cena „na gotowo”"') + pole('data_sprzedazy', 'Data sprzedaży', 'date')
+          + pole('cena_do_naprawy', 'Cena „do naprawy” na stronę (zł)', 'number', 'step="500" title="Auto w stanie z aukcji, odprawione. Puste = na stronie tylko cena na gotowo"')}</div>
       ${dlaKlienta(a) ? '<p class="muted small">Auto klienta: cło, VAT i odprawę oraz akcyzę wpisujesz ręcznie w kosztach (kwoty z odprawy i z urzędu).</p>' : ''}</div>
     <div class="box"><h2>Transport</h2><div class="pola">
       ${pole('kontener', 'Numer kontenera')}
@@ -1096,6 +1099,39 @@ function widokUstawien() {
   $('#wyloguj').onclick = async () => { await sb.auth.signOut(); widokLogowania(); };
 }
 
+// ---------- zapytania ze strony dla klientów ----------
+// Formularze strony (szukam auta, link z aukcji, oddzwonienie, powiadomienie o przyjeździe, finansowanie) zapisują się
+// w tabeli zapytania przez funkcję wyslij_zapytanie (baza.sql). „Powiadom” przy aucie, które już jest w Polsce, świeci się na czerwono.
+const TYP_ZAPYTANIA = { szukam: '🔎 Szuka auta', aukcja: '🔗 Link z aukcji', oddzwon: '📞 Oddzwonić', powiadom: '🔔 Powiadomić o przyjeździe',
+  finansowanie: '💳 Leasing / kredyt', auto: '🚗 Pytanie o auto' };
+const autoJest = a => !!a && nrEtapu(a.etap) >= nrEtapu('odprawione');
+const otwarteZapytania = () => (S.zapytania || []).filter(z => !z.zalatwione && (z.typ !== 'powiadom' || autoJest(S.auta.find(a => a.id === z.auto_id)))).length;
+
+function widokZapytan() {
+  const lista = S.zapytania || [];
+  const wiersz = z => {
+    const a = S.auta.find(x => x.id === z.auto_id);
+    const czeka = z.typ === 'powiadom' && !z.zalatwione && !autoJest(a);
+    const kiedy = new Date(z.utworzono).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const tresc = esc(z.tresc || '').replace(/https?:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    return `<li data-id="${z.id}" style="${z.zalatwione ? 'opacity:.55' : ''}">
+      <span class="badge ${z.zalatwione ? '' : czeka ? 'warn' : 'bad'}">${kiedy}</span>
+      <span class="co"><b>${TYP_ZAPYTANIA[z.typ] || esc(z.typ)}</b> · ${esc(z.imie || '')} <a href="tel:${esc(z.telefon)}">${esc(z.telefon)}</a>
+        ${a ? `<span class="muted">· <a href="#/auto/${a.id}">${esc(ladnaNazwa(a))}</a>${z.typ === 'powiadom' ? (autoJest(a) ? ' – <b>auto już jest, zadzwoń</b>' : ` – czeka (${esc(NAZWA_ETAPU[a.etap] || a.etap)})`) : ''}</span>` : ''}
+        ${tresc ? `<span class="muted" style="white-space:pre-wrap">${tresc}</span>` : ''}</span>
+      <span class="kw"><label class="small"><input type="checkbox" data-z ${z.zalatwione ? 'checked' : ''}> załatwione</label></span></li>`;
+  };
+  szkielet(`<div class="box"><h2>Zapytania ze strony</h2>
+    ${lista.length ? `<ul class="lista">${lista.map(wiersz).join('')}</ul>` : '<p class="muted">Na razie nikt nic nie wysłał przez formularze na stronie.</p>'}
+    <p class="muted small">„Powiadomić o przyjeździe” czeka, aż auto będzie odprawione – wtedy liczy się w menu jako do zrobienia.</p></div>`);
+  document.querySelectorAll('[data-z]').forEach(el => el.onchange = async () => {
+    const z = lista.find(x => x.id === el.closest('li').dataset.id);
+    z.zalatwione = el.checked;
+    await sprawdz(sb.from('zapytania').update({ zalatwione: z.zalatwione }).eq('id', z.id));
+    widokZapytan();
+  });
+}
+
 // ---------- start ----------
 
 function trasa() {
@@ -1107,6 +1143,7 @@ function trasa() {
   else if (h === 'transport') widokTransportu();
   else if (h === 'wyniki') widokWynikow();
   else if (h === 'ustawienia') widokUstawien();
+  else if (h === 'zapytania') widokZapytan();
   else widokListy();
 }
 
