@@ -173,6 +173,93 @@ async function wgrajZdjecia(a, pliki) {
   info('Zdjęcia wgrane');
 }
 
+// ---------- zdjęcia na stronę dla klientów ----------
+// Na stronę idzie KOPIA zdjęcia (www/<auto>/<zdjęcie>.jpg): bez paska z numerem IAAI, z lepszym kontrastem, kolorem i ostrością.
+// Każda kopia jest skanowana (OCR): zdjęcie z napisami (naklejka z VIN, lot, kartka z numerem) nie trafia na stronę.
+// Kandydaci: ⭐ + Atlantic odbiór/załadunek/rozładunek; port USA tylko z ⭐ (tam są głównie zbliżenia naklejek). Reguły w baza.sql.
+const ZRODLA_WWW = ['atlantic-odbior', 'atlantic-zaladunek', 'atlantic-rozladunek'];
+const kandydatWww = z => z.w_ofercie || ZRODLA_WWW.includes(z.zrodlo);
+const naStronie = a => !!a && a.na_stronie && !dlaKlienta(a) && a.etap !== 'sprzedane';
+let czytnik = null, przygotowuje = false;
+const nieudane = new Set();
+
+function czytnikTekstu() {
+  czytnik = czytnik || new Promise((ok, zle) => {
+    const sk = document.createElement('script');
+    sk.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    sk.onload = () => ok(Tesseract.createWorker('eng'));
+    sk.onerror = () => { czytnik = null; zle(new Error('Nie wczytano OCR')); };
+    document.head.appendChild(sk);
+  });
+  return czytnik;
+}
+
+// Napisy na zdjęciu: numer auta (VIN, końcówka VIN, lot) albo ≥ 20 pewnie odczytanych znaków; 0°, 90°, 270° (naklejki bywają obrócone).
+// Zwykłe zdjęcie auta daje 0–14 znaków, naklejka z drzwi ok. 220 (test na 48 zdjęciach 2026-12-13).
+async function maNapisy(c, a) {
+  const w = await czytnikTekstu();
+  const numery = [a.vin, a.vin && a.vin.slice(-6), a.lot].filter(x => x && x.length >= 5).map(x => x.toUpperCase());
+  for (const kat of [0, 90, 270]) {
+    const { data: d } = await w.recognize(c, { rotateRadians: kat * Math.PI / 180 });
+    if (numery.some(n => d.text.toUpperCase().replace(/[^A-Z0-9]/g, '').includes(n))) return true;
+    const znaki = d.words.filter(x => x.confidence > 60 && /[A-Z0-9]{3,}/i.test(x.text)).map(x => x.text).join('').replace(/[^A-Z0-9]/gi, '').length;
+    if (znaki >= 20) return true;
+  }
+  return false;
+}
+
+// Kopia na stronę: IAAI ma na dole pasek z numerem (ok. 2% wysokości) – ucinamy 3% i proporcjonalnie boki (te same proporcje);
+// max 1600 px, delikatnie więcej kontrastu i koloru, wyostrzenie.
+async function kopiaWww(blob, a, z) {
+  const img = await createImageBitmap(blob);
+  let sx = 0, sw = img.width, sh = img.height;
+  if (z.zrodlo === 'aukcja' && a.aukcja === 'iaai') {
+    const d = Math.ceil(sh * 0.03), dw = Math.round(sw * d / sh);
+    sh -= d; sx = Math.round(dw / 2); sw -= dw;
+  }
+  const sk = Math.min(1, 1600 / Math.max(sw, sh));
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * sk); c.height = Math.round(sh * sk);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.filter = 'contrast(1.06) saturate(1.12) brightness(1.03)';
+  g.drawImage(img, sx, 0, sw, sh, 0, 0, c.width, c.height);
+  g.filter = 'none';
+  const obraz = g.getImageData(0, 0, c.width, c.height), p = obraz.data, o = new Uint8ClampedArray(p), W = c.width * 4;
+  for (let y = 1; y < c.height - 1; y++) for (let x = 1; x < c.width - 1; x++) {
+    const i = y * W + x * 4;
+    for (let k = i; k < i + 3; k++) o[k] = p[k] + 0.35 * (p[k] - (p[k - 4] + p[k + 4] + p[k - W] + p[k + W]) / 4);
+  }
+  obraz.data.set(o); g.putImageData(obraz, 0, 0);
+  return c;
+}
+
+// Robi brakujące kopie dla aut „Na stronie”, po jednej, aż nic nie zostanie (nowe zdjęcia z Atlantic dochodzą przy następnym otwarciu).
+async function przygotujStrone(postep = false) {
+  if (przygotowuje) return;
+  przygotowuje = true;
+  const auto = z => S.auta.find(a => a.id === z.auto_id);
+  const brak = () => S.zdjecia.filter(z => !z.sciezka_www && !nieudane.has(z.id) && kandydatWww(z) && naStronie(auto(z)));
+  try {
+    for (let z = brak()[0]; z; z = brak()[0]) {
+      const a = auto(z);
+      if (postep) info(`Zdjęcia na stronę: zostało ${brak().length}…`);
+      try {
+        const [url] = await urleZdjec([z.sciezka]);
+        const c = await kopiaWww(await (await fetch(url)).blob(), a, z);
+        const napisy = await maNapisy(c, a);
+        const sciezka = `www/${z.auto_id}/${z.id}.jpg`;
+        const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.88));
+        const { error } = await sb.storage.from('zdjecia').upload(sciezka, blob, { contentType: 'image/jpeg', upsert: true });
+        if (error) throw error;
+        await sprawdz(sb.from('zdjecia').update({ sciezka_www: sciezka, www_napisy: napisy }).eq('id', z.id));
+        Object.assign(z, { sciezka_www: sciezka, www_napisy: napisy });
+      } catch (e) { nieudane.add(z.id); info('Błąd zdjęcia na stronę: ' + (e.message || e)); }
+      if (location.hash === '#/auto/' + a.id) rysujZdjecia(a);
+    }
+    if (postep) info('Zdjęcia na stronę gotowe');
+  } finally { przygotowuje = false; }
+}
+
 // ---------- widoki ----------
 
 function szkielet(tresc) {
@@ -508,12 +595,13 @@ function widokAuta(id) {
     if (k === 'nazwa' && !v) return;
     await zapiszAuto(a, zmiany);
     if (k === 'rodzaj') { widokAuta(a.id); return; }  // inny układ (bez części, inne podsumowanie)
+    if (k === 'na_stronie') { rysujZdjecia(a); if (v) przygotujStrone(true); }
     if (k === 'kontener' || k === 'armator') { const s = document.querySelector('[data-a="armator"]'); s.value = a.armator || ''; }
     odswiezAuto(a);
   });
   $('#usun').onclick = async () => {
     if (!confirm(`Usunąć „${a.nazwa}” razem z kosztami, częściami i zdjęciami? Tego nie da się cofnąć.`)) return;
-    const sciezki = zdjeciaAuta(a.id).map(z => z.sciezka), dok = dokumentyAuta(a.id).map(d => d.sciezka);
+    const sciezki = zdjeciaAuta(a.id).flatMap(z => [z.sciezka, z.sciezka_www].filter(Boolean)), dok = dokumentyAuta(a.id).map(d => d.sciezka);
     if (sciezki.length) await sb.storage.from('zdjecia').remove(sciezki);
     if (dok.length) await sb.storage.from('dokumenty').remove(dok);
     await sprawdz(sb.from('auta').delete().eq('id', a.id));
@@ -746,21 +834,34 @@ function rysujCzesci(a) {
 const ETYKIETA_ZDJECIA = { 'atlantic-odbior': 'Atlantic: odbiór', 'atlantic-port': 'Atlantic: port USA', 'atlantic-zaladunek': 'Atlantic: załadunek',
                            'atlantic-rozladunek': 'Atlantic: rozładunek', 'atlantic-czesci': 'Atlantic: części' };
 
+// Stan zdjęcia na stronie dla klientów (tylko przy autach „Na stronie”).
+function stanWww(a, z) {
+  if (!naStronie(a) || !kandydatWww(z)) return '';
+  if (!z.sciezka_www) return ' <button disabled title="Czeka na przygotowanie kopii na stronę">⏳</button>';
+  return z.www_napisy ? ' <button data-w title="Nie na stronie (napisy / naklejka) – kliknij, żeby pokazać">🚫</button>'
+    : ' <button data-w title="Na stronie dla klientów – kliknij, żeby ukryć">🌐</button>';
+}
+
 async function rysujZdjecia(a) {
   const lista = zdjeciaAuta(a.id);
   const urle = await urleZdjec(lista.map(z => z.sciezka));
   if (urle[0]) $('#glFoto').style.backgroundImage = `url("${urle[0]}")`;
   $('#zdjecia').innerHTML = lista.map((z, i) => `<div class="zdj ${z.w_ofercie ? '' : 'poza'}" data-z="${z.id}" style="background-image:url('${esc(urle[i])}')">
     ${ETYKIETA_ZDJECIA[z.zrodlo] ? `<span class="zdj-etyk">${ETYKIETA_ZDJECIA[z.zrodlo]} · ${data(z.utworzono.slice(0, 10))}</span>` : ''}
-    <div class="akcje"><button data-o title="W ofercie dla klienta">${z.w_ofercie ? '⭐' : '☆'}</button>
+    <div class="akcje"><span><button data-o title="W ofercie dla klienta">${z.w_ofercie ? '⭐' : '☆'}</button>${stanWww(a, z)}</span>
     <span>${i ? '<button data-g title="Ustaw jako główne">⬆</button>' : ''}<button data-u title="Usuń zdjęcie">🗑</button></span></div></div>`).join('') || '<p class="muted small">Brak zdjęć.</p>';
   $('#zdjecia').querySelectorAll('.zdj').forEach((el, i) => {
     const z = lista[i];
     el.onclick = e => { if (e.target === el) oknoZdjecia(lista.map((z, j) => ({ url: urle[j], podpis: ETYKIETA_ZDJECIA[z.zrodlo] || '' })), i); };
-    el.querySelector('[data-o]').onclick = async () => { z.w_ofercie = !z.w_ofercie; await sprawdz(sb.from('zdjecia').update({ w_ofercie: z.w_ofercie }).eq('id', z.id)); rysujZdjecia(a); };
+    el.querySelector('[data-o]').onclick = async () => { z.w_ofercie = !z.w_ofercie; await sprawdz(sb.from('zdjecia').update({ w_ofercie: z.w_ofercie }).eq('id', z.id)); rysujZdjecia(a); if (naStronie(a)) przygotujStrone(true); };
+    const w = el.querySelector('[data-w]');
+    if (w) w.onclick = async () => {
+      if (z.www_napisy && !confirm('Skan znalazł na tym zdjęciu napisy (naklejka, VIN, numer). Na pewno pokazać je na stronie?')) return;
+      z.www_napisy = !z.www_napisy; await sprawdz(sb.from('zdjecia').update({ www_napisy: z.www_napisy }).eq('id', z.id)); rysujZdjecia(a);
+    };
     el.querySelector('[data-u]').onclick = async () => {
       if (!confirm('Usunąć to zdjęcie?')) return;
-      await sb.storage.from('zdjecia').remove([z.sciezka]);
+      await sb.storage.from('zdjecia').remove([z.sciezka, z.sciezka_www].filter(Boolean));
       await sprawdz(sb.from('zdjecia').delete().eq('id', z.id));
       S.zdjecia = S.zdjecia.filter(x => x !== z); rysujZdjecia(a);
     };
@@ -1020,5 +1121,6 @@ async function start() {
   }
   window.onhashchange = trasa;
   trasa();
+  przygotujStrone();
 }
 start();
