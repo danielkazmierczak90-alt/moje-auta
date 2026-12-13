@@ -139,3 +139,39 @@ insert into storage.buckets (id, name, public) values ('dokumenty', 'dokumenty',
 drop policy if exists dokumenty_tylko_my on storage.objects;
 create policy dokumenty_tylko_my on storage.objects for all to authenticated
   using (bucket_id = 'dokumenty' and public.ma_dostep()) with check (bucket_id = 'dokumenty' and public.ma_dostep());
+
+-- ---------- publiczna oferta na stronie dla klientów (Desktop\Claude\strona) ----------
+-- Na stronie tylko auta zaznaczone „Na stronie”, kupione na firmę i niesprzedane. Funkcja zwraca WYŁĄCZNIE pola bezpieczne:
+-- bez VIN, lotu, linku aukcji, kosztów, kursów, danych klienta i notatek. Zdjęcia: oznaczone ⭐ + zdjęcia z portalu Atlantic
+-- (odbiór, port, załadunek, rozładunek); anon może podpisać URL tylko do tych plików.
+alter table public.auta add column if not exists na_stronie boolean not null default false;
+
+create or replace function public.zdjecie_publiczne(z public.zdjecia) returns boolean
+language sql stable as $$
+  select z.w_ofercie or z.zrodlo in ('atlantic-odbior', 'atlantic-port', 'atlantic-zaladunek', 'atlantic-rozladunek')
+$$;
+
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', a.przebieg_km,
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue,
+    'eta', a.eta, 'cena', a.cena_sprzedazy, 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka, 'zrodlo', z.zrodlo) order by z.kolejnosc, z.utworzono), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.data_zakupu desc), '[]')
+  from public.auta a
+  where a.na_stronie and a.rodzaj = 'firma' and a.etap <> 'sprzedane'
+$$;
+revoke all on function public.oferta_publiczna() from public;
+grant execute on function public.oferta_publiczna() to anon, authenticated;
+
+create or replace function public.plik_publiczny(sciezka text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.zdjecia z join public.auta a on a.id = z.auto_id
+                 where z.sciezka = plik_publiczny.sciezka and a.na_stronie and a.rodzaj = 'firma'
+                   and a.etap <> 'sprzedane' and public.zdjecie_publiczne(z))
+$$;
+drop policy if exists zdjecia_oferta on storage.objects;
+create policy zdjecia_oferta on storage.objects for select to anon
+  using (bucket_id = 'zdjecia' and public.plik_publiczny(name));

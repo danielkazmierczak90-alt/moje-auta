@@ -287,7 +287,7 @@ function kartaAuta(a) {
   const kl = KOLOR_ETAPU[a.etap] || '';
   return `<a class="karta" href="#/auto/${a.id}" data-id="${a.id}"><div class="foto"></div><div class="opis">
     <div class="nazwa">${esc(ladnaNazwa(a))}</div>
-    <div><span class="badge ${kl}">${esc(NAZWA_ETAPU[a.etap] || a.etap)}</span> <span class="muted small">${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}${eta}</span></div>
+    <div><span class="badge ${kl}">${esc(NAZWA_ETAPU[a.etap] || a.etap)}</span> <span class="muted small">${a.port_ue === 'ROTTERDAM' ? 'Rotterdam' : 'Gdynia'}${eta}</span>${a.na_stronie && !dlaKlienta(a) ? ' <span class="badge" title="Na stronie dla klientów">🌐 na stronie</span>' : ''}</div>
     ${dlaKlienta(a) ? `${a.klient ? `<div class="small">👤 ${esc(a.klient)}</div>` : ''}<div class="kwota"><span>Koszty</span><b>${fmt(b.zVat)} zł</b></div>`
                     : `<div class="kwota"><span>Pod domem, brutto</span><b>${fmt(b.zVat)} zł</b></div>${maNaprawe(a)
                         ? `<div class="kwota"><span>Naprawiony, brutto</span><b>${fmt(b.zVat + b.naprawa.razem)} zł</b></div>` : ''}`}
@@ -430,7 +430,8 @@ function widokAuta(id) {
           <div><label>Kupione</label><select data-a="rodzaj"><option value="firma">na firmę</option><option value="klient" ${dlaKlienta(a) ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
           ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
         </div>
-        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button class="bad" id="usun">Usuń auto</button></div>
+        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button class="bad" id="usun">Usuń auto</button>
+          ${dlaKlienta(a) ? '' : `<label class="small" title="Pokazuj auto na stronie dla klientów (bez VIN, lotu i kosztów)"><input type="checkbox" data-a="na_stronie" ${a.na_stronie ? 'checked' : ''}> Na stronie dla klientów</label>`}</div>
       </div>
     </div>
     <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
@@ -468,7 +469,7 @@ function widokAuta(id) {
 
   document.querySelectorAll('[data-a]').forEach(el => el.onchange = async () => {
     const k = el.dataset.a;
-    let v = el.type === 'number' ? liczba(el.value) : el.value.trim() || null;
+    let v = el.type === 'checkbox' ? el.checked : el.type === 'number' ? liczba(el.value) : el.value.trim() || null;
     if (['lakier_elementy', 'blacharz'].includes(k)) v = v ?? 0;
     const zmiany = { [k]: v };
     if (k === 'kontener' && v && !a.armator && armatorZNumeru(v)) zmiany.armator = armatorZNumeru(v);
