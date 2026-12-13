@@ -252,6 +252,7 @@ async function widokListy() {
     <div class="chips filtry">${filtry.map(([k, n]) => `<span class="chip ${S.filtr === k ? 'on' : ''}" data-f="${k}">${esc(n)}</span>`).join('')}</div>
     ${auta.length ? `<div class="karty">${auta.map(kartaAuta).join('')}</div>` : `<div class="box muted">Brak aut. Dodaj auto przyciskiem „Kupiłem” w panelu na stronie lotu Copart/IAAI albo przez <a href="#/dodaj">+ Dodaj</a>.</div>`}`);
   document.querySelectorAll('.chip[data-f]').forEach(c => c.onclick = () => { S.filtr = c.dataset.f; widokListy(); });
+  document.querySelectorAll('[data-sprzedaj]').forEach(btn => btn.onclick = e => { e.preventDefault(); e.stopPropagation(); oznaczSprzedaz(btn.dataset.sprzedaj); });
   document.querySelectorAll('.chip[data-r]').forEach(c => c.onclick = () => {
     S.rodzaj = c.dataset.r;
     try { localStorage.setItem('rodzaj', S.rodzaj); } catch {}
@@ -281,6 +282,24 @@ function bannerAtlantic() {
 // kolor znaczka etapu: w drodze – niebieski, w Polsce / w naprawie – pomarańczowy, gotowe i sprzedane – zielony
 const KOLOR_ETAPU = { port_ue: 'warn', odprawione: 'warn', naprawa: 'warn', gotowe: 'ok', sprzedane: 'ok' };
 
+// Sprzedaż prosto z listy: cena i data (obie można pominąć), albo cofnięcie sprzedaży (etap „gotowe”, cena zostaje).
+async function oznaczSprzedaz(id) {
+  const a = S.auta.find(x => x.id === id);
+  if (!a) return;
+  if (a.etap === 'sprzedane') {
+    if (!confirm(`Cofnąć sprzedaż „${ladnaNazwa(a)}”? Auto wróci do „Gotowe do sprzedaży”.`)) return;
+    await zapiszAuto(a, { etap: 'gotowe' });
+  } else {
+    const cena = prompt(`${ladnaNazwa(a)}\nCena sprzedaży (zł)${rozliczenieBrutto(a) ? ' – umowa KS' : ' – brutto'}. Puste = uzupełnię później:`, a.cena_sprzedazy ?? '');
+    if (cena === null) return;
+    const dzien = prompt('Data sprzedaży (RRRR-MM-DD). Puste = bez daty:', a.data_sprzedazy || dzis());
+    if (dzien === null) return;
+    if (dzien.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(dzien.trim())) { info('Zły format daty – wpisz np. 2026-12-13'); return; }
+    await zapiszAuto(a, { etap: 'sprzedane', cena_sprzedazy: liczba(cena.replace(/\s/g, '')), data_sprzedazy: dzien.trim() || null });
+  }
+  info('Zapisano'); widokListy();
+}
+
 function kartaAuta(a) {
   const b = bilans(a);
   const eta = a.eta && nrEtapu(a.etap) < nrEtapu('port_ue') ? ` · ETA ${data(a.eta)}` : '';
@@ -292,6 +311,8 @@ function kartaAuta(a) {
                     : `<div class="kwota"><span>Pod domem, brutto</span><b>${fmt(b.zVat)} zł</b></div>${maNaprawe(a)
                         ? `<div class="kwota"><span>Naprawiony, brutto</span><b>${fmt(b.zVat + b.naprawa.razem)} zł</b></div>` : ''}`}
     ${b.marza != null ? `<div class="small">${dlaKlienta(a) ? 'Klient płaci' : rozliczenieBrutto(a) ? 'Umowa KS' : 'Sprzedaż'} ${fmt(a.cena_sprzedazy)} zł · ${dlaKlienta(a) || rozliczenieBrutto(a) ? 'zysk' : 'marża'} <b class="${b.marza >= 0 ? 'plus' : 'minus'}">${fmt(b.marza)} zł</b></div>` : ''}
+    <div class="row" style="margin-top:2px"><button class="mini ${a.etap === 'sprzedane' ? '' : 'sprzedaj'}" data-sprzedaj="${a.id}">${a.etap === 'sprzedane' ? '↩ Cofnij sprzedaż' : 'Sprzedane ✓'}</button>
+      ${a.etap === 'sprzedane' ? `<span class="muted small">${a.data_sprzedazy ? 'sprzedane ' + data(a.data_sprzedazy) : 'bez daty sprzedaży'}</span>` : ''}</div>
   </div></a>`;
 }
 
@@ -355,9 +376,15 @@ async function widokTransportu() {
 
 // ---------- wyniki: sprzedane auta, marże, czas od zakupu do sprzedaży, pieniądze w autach w trakcie ----------
 
+const rokWyniku = a => (a.data_sprzedazy || a.data_zakupu || '').slice(0, 4);
+
 function widokWynikow() {
   const kl = S.rodzaj === 'klient', auta = autaRodzaju();
-  const sprzedane = auta.filter(a => a.etap === 'sprzedane').map(a => {
+  const lata = [...new Set(auta.filter(a => a.etap === 'sprzedane').map(rokWyniku).filter(Boolean))].sort().reverse();
+  if (S.rokWynikow === undefined) S.rokWynikow = String(new Date().getFullYear());
+  if (S.rokWynikow && !lata.includes(S.rokWynikow)) lata.unshift(S.rokWynikow);
+  const bezDaty = auta.filter(a => a.etap === 'sprzedane' && !a.data_sprzedazy && (!S.rokWynikow || rokWyniku(a) === S.rokWynikow)).length;
+  const sprzedane = auta.filter(a => a.etap === 'sprzedane' && (!S.rokWynikow || rokWyniku(a) === S.rokWynikow)).map(a => {
     const b = bilans(a);
     return { a, b, dni: a.data_sprzedazy ? Math.round((new Date(a.data_sprzedazy) - new Date(a.data_zakupu)) / 86400000) : null,
              proc: b.marza != null && b.razemNetto ? b.marza / b.razemNetto * 100 : null };
@@ -374,9 +401,11 @@ function widokWynikow() {
   const nazwaMies = m => m === 'bez daty' ? m : new Date(m + '-15').toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' });
   const zl = v => v == null ? '—' : fmt(v) + ' zł';
   szkielet(`
-    <div class="chips" style="margin-bottom:14px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów</span></div>
+    <div class="chips" style="margin-bottom:8px"><span class="chip ${kl ? '' : 'on'}" data-r="firma">🏢 Na firmę</span><span class="chip ${kl ? 'on' : ''}" data-r="klient">👤 Dla klientów</span></div>
+    <div class="chips" style="margin-bottom:6px">${lata.map(r => `<span class="chip ${S.rokWynikow === r ? 'on' : ''}" data-rok="${r}">${r}</span>`).join('')}<span class="chip ${S.rokWynikow ? '' : 'on'}" data-rok="">Wszystkie lata</span></div>
+    ${bezDaty ? `<p class="muted small" style="margin:0 0 12px">${bezDaty} ${bezDaty === 1 ? 'auto' : 'aut'} bez daty sprzedaży liczę według roku zakupu – dopisz datę przy aucie (przycisk „Sprzedane ✓” na liście albo pole „Data sprzedaży”).</p>` : ''}
     <div class="grid" style="margin-bottom:14px">
-      ${kafel('Sprzedanych aut', sprzedane.length)}
+      ${kafel(S.rokWynikow ? `Sprzedanych aut w ${S.rokWynikow}` : 'Sprzedanych aut', sprzedane.length)}
       ${kafel(kl || ks ? 'Zysk razem' : 'Marża netto razem', zl(zMarza.length ? suma : null), suma >= 0 ? 'plus' : 'minus')}
       ${kafel(kl || ks ? 'Średni zysk na aucie' : 'Średnia marża na aucie', zl(sr))}
       ${kafel(kl || ks ? 'Średni zysk %' : 'Średnia marża %', srProc == null ? '—' : fmt(srProc, 1) + ' %')}
@@ -403,6 +432,7 @@ function widokWynikow() {
     try { localStorage.setItem('rodzaj', S.rodzaj); } catch {}
     widokWynikow();
   });
+  document.querySelectorAll('.chip[data-rok]').forEach(c => c.onclick = () => { S.rokWynikow = c.dataset.rok; widokWynikow(); });
 }
 
 // ---------- auto ----------
