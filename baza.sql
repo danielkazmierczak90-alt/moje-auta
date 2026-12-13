@@ -232,3 +232,49 @@ begin
 end $$;
 revoke all on function public.wyslij_zapytanie(text, text, text, text, uuid) from public;
 grant execute on function public.wyslij_zapytanie(text, text, text, text, uuid) to anon, authenticated;
+
+-- ---------- poprawki po audycie (2026-12-13) ----------
+-- Przebieg zaokrąglony do 1000 km: dokładny (np. 156802 km = 97432 mil) pozwala odnaleźć aukcję, VIN i cenę zakupu.
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', round(a.przebieg_km, -3),
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue,
+    'eta', a.eta, 'cena', a.cena_sprzedazy, 'cena_do_naprawy', a.cena_do_naprawy, 'zarezerwowane', a.zarezerwowane,
+    'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.kolejnosc, z.utworzono), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.data_zakupu desc), '[]')
+  from public.auta a
+  where a.na_stronie and a.rodzaj = 'firma' and a.etap <> 'sprzedane'
+$$;
+
+-- Limity formularzy: wspólny limit blokował wszystkich klientów, gdy jeden skrypt wysłał 30 zapytań.
+-- Teraz: ten sam numer najwyżej 3 razy na 10 min, ten sam adres (skrót IP) 5 razy na 10 min, wszystko razem 200 na godzinę.
+alter table public.zapytania add column if not exists nadawca text;   -- skrót md5 adresu IP (tylko do limitu), nie sam adres
+create index if not exists zapytania_czas on public.zapytania (utworzono);
+
+create or replace function public.wyslij_zapytanie(typ text, telefon text, imie text default null, tresc text default null, auto_id uuid default null)
+returns void language plpgsql volatile security definer set search_path = '' as $$
+declare
+  naglowki json := coalesce(nullif(current_setting('request.headers', true), ''), '{}')::json;
+  ip text := coalesce(naglowki ->> 'cf-connecting-ip', split_part(naglowki ->> 'x-forwarded-for', ',', 1), '');
+  kto text := md5('fordy:' || trim(ip));
+  cyfry text := regexp_replace(coalesce(telefon, ''), '\D', '', 'g');
+begin
+  if typ not in ('szukam', 'aukcja', 'oddzwon', 'powiadom', 'finansowanie', 'auto') then raise exception 'zły typ'; end if;
+  if length(cyfry) not between 9 and 15 or length(telefon) > 30 then raise exception 'zły telefon'; end if;
+  if length(coalesce(imie, '')) > 80 or length(coalesce(tresc, '')) > 2000 then raise exception 'za długie'; end if;
+  if auto_id is not null and not exists (select 1 from public.auta a where a.id = wyslij_zapytanie.auto_id and a.na_stronie and a.rodzaj = 'firma' and a.etap <> 'sprzedane')
+    then raise exception 'nie ma auta'; end if;
+  perform pg_advisory_xact_lock(hashtext('wyslij_zapytanie'));  -- liczenie i zapis jedno po drugim
+  if (select count(*) from public.zapytania z where z.utworzono > now() - interval '10 minutes'
+      and regexp_replace(z.telefon, '\D', '', 'g') = cyfry) >= 3 then raise exception 'limit'; end if;
+  if ip <> '' and (select count(*) from public.zapytania z where z.utworzono > now() - interval '10 minutes' and z.nadawca = kto) >= 5
+    then raise exception 'limit'; end if;
+  if (select count(*) from public.zapytania z where z.utworzono > now() - interval '1 hour') >= 200 then raise exception 'limit'; end if;
+  insert into public.zapytania (typ, telefon, imie, tresc, auto_id, nadawca)
+  values (typ, trim(telefon), nullif(trim(imie), ''), nullif(trim(tresc), ''), auto_id, case when ip <> '' then kto end);
+end $$;
+revoke all on function public.wyslij_zapytanie(text, text, text, text, uuid) from public;
+grant execute on function public.wyslij_zapytanie(text, text, text, text, uuid) to anon, authenticated;
