@@ -86,10 +86,15 @@ const terminLinii = (k, a) => k.termin
   || (k.grupa === 'odprawa' ? a.eta : null);
 const opisTerminu = k => k.grupa === 'transport' ? 'po załadunku' : 'przy przypłynięciu';
 
+// auta przeniesione z zeszytu: zysk jak w zeszycie (sprzedaż − koszt, bez przeliczania VAT)
+const historyczne = a => !!(a.dane && a.dane.historyczne);
+const rozliczenieBrutto = a => !!(a.dane && a.dane.rozliczenie === 'brutto');
+
 function naprawa(a) {
   if (dlaKlienta(a)) return { czesci: 0, lakier: 0, blacharz: 0, razem: 0 };
   const czesci = czesciAuta(a.id).reduce((s, c) => s + (Number(c.cena) || 0) * (c.ilosc || 1), 0);
-  const lakier = (a.lakier_elementy || 0) * (Number(S.ust.lakier_element) || 0) + (Number(S.ust.polerowanie) || 0);
+  // auto z zeszytu (dane.historyczne): lakiernik i reszta są w częściach jako kwoty, bez stałego polerowania
+  const lakier = (a.lakier_elementy || 0) * (Number(S.ust.lakier_element) || 0) + (historyczne(a) ? 0 : Number(S.ust.polerowanie) || 0);
   return { czesci, lakier, blacharz: Number(a.blacharz) || 0, razem: czesci + lakier + (Number(a.blacharz) || 0) };
 }
 
@@ -104,10 +109,10 @@ function bilans(a) {
   }
   const n = naprawa(a);
   // klient prywatny: VAT nie do odliczenia, liczą się całe koszty
-  const bezVat = zVat - vat, razemNetto = (dlaKlienta(a) ? zVat : bezVat) + n.razem;
+  const bezVat = zVat - vat, razemNetto = (dlaKlienta(a) || rozliczenieBrutto(a) ? zVat : bezVat) + n.razem;
   const sprzedaz = Number(a.cena_sprzedazy) || 0;
   // klient prywatny: zysk = ile płaci klient − koszty (bez rozliczania VAT); firma: marża netto ze sprzedaży z VAT 23%
-  const przychod = dlaKlienta(a) ? sprzedaz : sprzedaz / (1 + VAT / 100);
+  const przychod = dlaKlienta(a) || rozliczenieBrutto(a) ? sprzedaz : sprzedaz / (1 + VAT / 100);
   return { zVat, vat, bezVat, zaplacono, naprawa: n, razemNetto, marza: sprzedaz ? przychod - razemNetto : null };
 }
 
