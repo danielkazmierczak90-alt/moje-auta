@@ -278,3 +278,35 @@ begin
 end $$;
 revoke all on function public.wyslij_zapytanie(text, text, text, text, uuid) from public;
 grant execute on function public.wyslij_zapytanie(text, text, text, text, uuid) to anon, authenticated;
+
+-- ---------- strona: dane techniczne i sprzedane auta (2026-12-14) ----------
+-- Sprzedane auto zostaje na stronie jeszcze 90 dni od sprzedaży (bez daty sprzedaży – zostaje) jako „Sprzedane”, bez ceny:
+-- dowód, że auta naprawdę dojeżdżają, a linki udostępnione na Facebooku dalej działają. spec = dane techniczne z VIN (app.js specZVin).
+create or replace function public.auto_na_stronie(a public.auta) returns boolean
+language sql stable as $$
+  select a.na_stronie and a.rodzaj = 'firma'
+    and (a.etap <> 'sprzedane' or a.data_sprzedazy is null or a.data_sprzedazy >= current_date - 90)
+$$;
+
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', round(a.przebieg_km, -3),
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue, 'eta', a.eta,
+    'cena', case when a.etap <> 'sprzedane' then a.cena_sprzedazy end,
+    'cena_do_naprawy', case when a.etap <> 'sprzedane' then a.cena_do_naprawy end,
+    'zarezerwowane', a.zarezerwowane, 'sprzedane', a.etap = 'sprzedane',
+    'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'spec', coalesce(a.dane -> 'spec', '{}'),
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.kolejnosc, z.utworzono), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.etap = 'sprzedane', a.data_zakupu desc), '[]')
+  from public.auta a
+  where public.auto_na_stronie(a)
+$$;
+
+create or replace function public.plik_publiczny(sciezka text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.zdjecia z join public.auta a on a.id = z.auto_id
+                 where z.sciezka_www = plik_publiczny.sciezka and public.auto_na_stronie(a) and public.zdjecie_publiczne(z))
+$$;

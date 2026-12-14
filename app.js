@@ -235,6 +235,30 @@ async function kopiaWww(blob, a, z) {
 }
 
 // Robi brakujące kopie dla aut „Na stronie”, po jednej, aż nic nie zostanie (nowe zdjęcia z Atlantic dochodzą przy następnym otwarciu).
+// Dane techniczne na stronę (silnik, napęd, skrzynia, paliwo, nadwozie) z VIN – baza NHTSA (vpic.nhtsa.dot.gov, bez klucza).
+// Zapis w auta.dane.spec; na stronę trafia tylko wynik, nigdy VIN. Moc pomijamy: NHTSA podaje ją niedokładnie (Edge ST 315 zamiast 335 KM).
+async function specZVin(vin) {
+  const d = (await (await fetch(`https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/${encodeURIComponent(vin)}?format=json`)).json()).Results[0];
+  const cyl = d.EngineCylinders, uklad = /V-Shaped/i.test(d.EngineConfiguration) ? 'V' : /In-Line/i.test(d.EngineConfiguration) ? 'R' : '';
+  const elektr = d.ElectrificationLevel || '';
+  const paliwo = /BEV|Battery/i.test(elektr) || /Electric/i.test(d.FuelTypePrimary) && !d.DisplacementL ? 'elektryczny'
+    : /PHEV|Plug/i.test(elektr) ? 'hybryda plug-in' : /HEV|Hybrid/i.test(elektr) ? 'hybryda' : /Diesel/i.test(d.FuelTypePrimary) ? 'diesel' : /Gasoline/i.test(d.FuelTypePrimary) ? 'benzyna' : '';
+  const naped = /AWD|4WD|4x4/i.test(d.DriveType) ? '4x4 (AWD)' : /FWD|Front/i.test(d.DriveType) ? 'na przednie koła' : /RWD|Rear/i.test(d.DriveType) ? 'na tylne koła' : '';
+  const nadwozie = /Pickup/i.test(d.BodyClass) ? 'pickup' : /SUV|Sport Utility/i.test(d.BodyClass) ? 'SUV' : /Sedan/i.test(d.BodyClass) ? 'sedan'
+    : /Convertible/i.test(d.BodyClass) ? 'kabriolet' : /Coupe/i.test(d.BodyClass) ? 'coupe' : /Hatchback/i.test(d.BodyClass) ? 'hatchback' : /Wagon/i.test(d.BodyClass) ? 'kombi' : '';
+  const spec = {
+    silnik: d.DisplacementL ? `${Number(d.DisplacementL).toFixed(1)}${cyl ? ` ${uklad}${cyl}` : ''}` : '',
+    paliwo, naped, nadwozie,
+    skrzynia: /Automatic/i.test(d.TransmissionStyle) ? 'automatyczna' + (d.TransmissionSpeeds ? `, ${d.TransmissionSpeeds} biegów` : '') : /Manual/i.test(d.TransmissionStyle) ? 'manualna' : '',
+  };
+  return Object.fromEntries(Object.entries(spec).filter(([, v]) => v));
+}
+async function uzupelnijSpec() {
+  for (const a of S.auta.filter(a => naStronie(a) && a.vin && a.vin.length === 17 && !(a.dane && a.dane.spec))) {
+    try { await zapiszAuto(a, { dane: { ...(a.dane || {}), spec: await specZVin(a.vin) } }); } catch (e) { console.warn('spec', a.nazwa, e); }
+  }
+}
+
 async function przygotujStrone(postep = false) {
   if (przygotowuje) return;
   przygotowuje = true;
@@ -598,7 +622,7 @@ function widokAuta(id) {
     if (k === 'nazwa' && !v) return;
     await zapiszAuto(a, zmiany);
     if (k === 'rodzaj') { widokAuta(a.id); return; }  // inny układ (bez części, inne podsumowanie)
-    if (k === 'na_stronie') { rysujZdjecia(a); if (v) przygotujStrone(true); }
+    if (k === 'na_stronie') { rysujZdjecia(a); if (v) { przygotujStrone(true); uzupelnijSpec(); } }
     if (k === 'kontener' || k === 'armator') { const s = document.querySelector('[data-a="armator"]'); s.value = a.armator || ''; }
     odswiezAuto(a);
   });
@@ -1108,7 +1132,9 @@ const autoJest = a => !!a && nrEtapu(a.etap) >= nrEtapu('odprawione');
 const otwarteZapytania = () => (S.zapytania || []).filter(z => !z.zalatwione && (z.typ !== 'powiadom' || autoJest(S.auta.find(a => a.id === z.auto_id)))).length;
 
 function widokZapytan() {
-  const lista = S.zapytania || [];
+  // najpierw otwarte (spam albo stare sprawy nie zasłaniają nowych); załatwione dopiero po zaznaczeniu
+  const wszystkie = S.zapytania || [];
+  const lista = wszystkie.filter(z => S.zalatwioneTez || !z.zalatwione);
   const wiersz = z => {
     const a = S.auta.find(x => x.id === z.auto_id);
     const czeka = z.typ === 'powiadom' && !z.zalatwione && !autoJest(a);
@@ -1122,8 +1148,10 @@ function widokZapytan() {
       <span class="kw"><label class="small"><input type="checkbox" data-z ${z.zalatwione ? 'checked' : ''}> załatwione</label></span></li>`;
   };
   szkielet(`<div class="box"><h2>Zapytania ze strony</h2>
-    ${lista.length ? `<ul class="lista">${lista.map(wiersz).join('')}</ul>` : '<p class="muted">Na razie nikt nic nie wysłał przez formularze na stronie.</p>'}
+    <label class="small"><input type="checkbox" id="zalTez" ${S.zalatwioneTez ? 'checked' : ''}> pokaż też załatwione (${wszystkie.filter(z => z.zalatwione).length})</label>
+    ${lista.length ? `<ul class="lista">${lista.map(wiersz).join('')}</ul>` : `<p class="muted">${wszystkie.length ? 'Wszystkie zapytania są załatwione.' : 'Na razie nikt nic nie wysłał przez formularze na stronie.'}</p>`}
     <p class="muted small">„Powiadomić o przyjeździe” czeka, aż auto będzie odprawione – wtedy liczy się w menu jako do zrobienia.</p></div>`);
+  $('#zalTez').onchange = e => { S.zalatwioneTez = e.target.checked; widokZapytan(); };
   document.querySelectorAll('[data-z]').forEach(el => el.onchange = async () => {
     const z = lista.find(x => x.id === el.closest('li').dataset.id);
     z.zalatwione = el.checked;
@@ -1159,5 +1187,6 @@ async function start() {
   window.onhashchange = trasa;
   trasa();
   przygotujStrone();
+  uzupelnijSpec();
 }
 start();
