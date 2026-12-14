@@ -310,3 +310,42 @@ language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.zdjecia z join public.auta a on a.id = z.auto_id
                  where z.sciezka_www = plik_publiczny.sciezka and public.auto_na_stronie(a) and public.zdjecie_publiczne(z))
 $$;
+
+-- ---------- wybór zdjęć na stronę przez Claude (2026-12-14) ----------
+-- Kandydaci: zdjęcia z aukcji i z Atlantic (odbiór, port, załadunek, rozładunek) z kopią www bez napisów (OCR).
+-- Serwer kalkulatora (serwer.py, wybierz_zdjecia_strony) pokazuje je Claude, który wybiera komplet bez powtórzeń ujęć,
+-- odrzuca naklejki z numerami i licznik, i układa kolejność: www_kolejnosc 1..n; niewybrane = null. www_ocenione = obejrzane.
+alter table public.zdjecia add column if not exists www_kolejnosc int;
+alter table public.zdjecia add column if not exists www_ocenione boolean not null default false;
+
+-- na stronie: tylko wybrane
+create or replace function public.zdjecie_publiczne(z public.zdjecia) returns boolean
+language sql stable as $$
+  select z.sciezka_www is not null and z.www_napisy = false and z.www_kolejnosc is not null
+$$;
+
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', round(a.przebieg_km, -3),
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue, 'eta', a.eta,
+    'cena', case when a.etap <> 'sprzedane' then a.cena_sprzedazy end,
+    'cena_do_naprawy', case when a.etap <> 'sprzedane' then a.cena_do_naprawy end,
+    'zarezerwowane', a.zarezerwowane, 'sprzedane', a.etap = 'sprzedane',
+    'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'spec', coalesce(a.dane -> 'spec', '{}'),
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.www_kolejnosc), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.etap = 'sprzedane', a.data_zakupu desc), '[]')
+  from public.auta a
+  where public.auto_na_stronie(a)
+$$;
+
+-- Pobrać kopię (podpisany link) można dla zdjęć na stronie ORAZ dla jeszcze nieobejrzanych kopii bez napisów –
+-- tych potrzebuje serwer kalkulatora do wyboru. Po obejrzeniu niewybrane przestają być dostępne.
+create or replace function public.plik_publiczny(sciezka text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.zdjecia z join public.auta a on a.id = z.auto_id
+                 where z.sciezka_www = plik_publiczny.sciezka and public.auto_na_stronie(a)
+                   and (public.zdjecie_publiczne(z) or (not z.www_ocenione and z.www_napisy = false)))
+$$;

@@ -178,8 +178,9 @@ async function wgrajZdjecia(a, pliki) {
 // Na stronę idzie KOPIA zdjęcia (www/<auto>/<zdjęcie>.jpg): bez paska z numerem IAAI, z lepszym kontrastem, kolorem i ostrością.
 // Każda kopia jest skanowana (OCR): zdjęcie z napisami (naklejka z VIN, lot, kartka z numerem) nie trafia na stronę.
 // Kandydaci: ⭐ + Atlantic odbiór/załadunek/rozładunek; port USA tylko z ⭐ (tam są głównie zbliżenia naklejek). Reguły w baza.sql.
-const ZRODLA_WWW = ['atlantic-odbior', 'atlantic-zaladunek', 'atlantic-rozladunek'];
-const kandydatWww = z => z.w_ofercie || ZRODLA_WWW.includes(z.zrodlo);
+// Kandydaci na stronę: zdjęcia z aukcji i z Atlantic (także port). Które trafią na stronę i w jakiej kolejności, wybiera Claude
+// w serwerze kalkulatora (serwer.py, wybierz_zdjecia_strony): www_kolejnosc 1..n, niewybrane null, www_ocenione = obejrzane.
+const kandydatWww = z => z.w_ofercie || z.zrodlo === 'aukcja' || String(z.zrodlo).startsWith('atlantic-');
 const naStronie = a => !!a && a.na_stronie && !dlaKlienta(a) && a.etap !== 'sprzedane';
 let czytnik = null, przygotowuje = false;
 const nieudane = new Set();
@@ -865,8 +866,10 @@ const ETYKIETA_ZDJECIA = { 'atlantic-odbior': 'Atlantic: odbiór', 'atlantic-por
 function stanWww(a, z) {
   if (!naStronie(a) || !kandydatWww(z)) return '';
   if (!z.sciezka_www) return ' <button disabled title="Czeka na przygotowanie kopii na stronę">⏳</button>';
-  return z.www_napisy ? ' <button data-w title="Nie na stronie (napisy / naklejka) – kliknij, żeby pokazać">🚫</button>'
-    : ' <button data-w title="Na stronie dla klientów – kliknij, żeby ukryć">🌐</button>';
+  if (z.www_napisy) return ' <button data-w title="Nie na stronie: naklejka, numer albo licznik – kliknij, żeby jednak pokazać">🚫</button>';
+  if (z.www_kolejnosc != null) return ` <button data-w title="Na stronie jako zdjęcie nr ${z.www_kolejnosc} – kliknij, żeby zdjąć">🌐 ${z.www_kolejnosc}</button>`;
+  if (!z.www_ocenione) return ' <button disabled title="Czeka na wybór zdjęć na stronę (robi to serwer kalkulatora, gdy jest włączony)">🔎</button>';
+  return ' <button data-w title="Niewybrane na stronę (powtórzone ujęcie albo słabsze) – kliknij, żeby dodać na koniec">➕</button>';
 }
 
 async function rysujZdjecia(a) {
@@ -883,8 +886,20 @@ async function rysujZdjecia(a) {
     el.querySelector('[data-o]').onclick = async () => { z.w_ofercie = !z.w_ofercie; await sprawdz(sb.from('zdjecia').update({ w_ofercie: z.w_ofercie }).eq('id', z.id)); rysujZdjecia(a); if (naStronie(a)) przygotujStrone(true); };
     const w = el.querySelector('[data-w]');
     if (w) w.onclick = async () => {
-      if (z.www_napisy && !confirm('Skan znalazł na tym zdjęciu napisy (naklejka, VIN, numer). Na pewno pokazać je na stronie?')) return;
-      z.www_napisy = !z.www_napisy; await sprawdz(sb.from('zdjecia').update({ www_napisy: z.www_napisy }).eq('id', z.id)); rysujZdjecia(a);
+      if (z.www_napisy && !confirm('Na tym zdjęciu jest naklejka, numer albo licznik. Na pewno pokazać je na stronie?')) return;
+      let zmiana;
+      if (z.www_kolejnosc != null && !z.www_napisy) {
+        // zdjęte ze strony: kolejne przesuwają się o jedno miejsce
+        const n = z.www_kolejnosc;
+        zmiana = { www_kolejnosc: null };
+        for (const x of zdjeciaAuta(a.id).filter(x => x.www_kolejnosc > n)) {
+          x.www_kolejnosc -= 1; await sprawdz(sb.from('zdjecia').update({ www_kolejnosc: x.www_kolejnosc }).eq('id', x.id));
+        }
+      } else {
+        // dodane ręcznie: na koniec
+        zmiana = { www_napisy: false, www_ocenione: true, www_kolejnosc: Math.max(0, ...zdjeciaAuta(a.id).map(x => x.www_kolejnosc || 0)) + 1 };
+      }
+      Object.assign(z, zmiana); await sprawdz(sb.from('zdjecia').update(zmiana).eq('id', z.id)); rysujZdjecia(a);
     };
     el.querySelector('[data-u]').onclick = async () => {
       if (!confirm('Usunąć to zdjęcie?')) return;
