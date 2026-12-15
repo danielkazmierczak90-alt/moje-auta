@@ -349,3 +349,24 @@ language sql stable security definer set search_path = '' as $$
                  where z.sciezka_www = plik_publiczny.sciezka and public.auto_na_stronie(a)
                    and (public.zdjecie_publiczne(z) or (not z.www_ocenione and z.www_napisy = false)))
 $$;
+
+-- ---------- strona: opis oferty i auta z Europy (2026-12-15) ----------
+-- opis = auta.opis_oferty (kolor, wnętrze, wersja, gwarancja); z_usa = false dla aut kupionych w Europie (dane.pochodzenie = 'eu'):
+-- strona nie pisze wtedy „sprowadzony z USA” i nie pokazuje etapów transportu.
+create or replace function public.oferta_publiczna() returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', a.id, 'nazwa', a.nazwa, 'rok', a.rok, 'przebieg_km', round(a.przebieg_km, -3),
+    'uszkodzenie', a.uszkodzenie, 'stan_auta', a.stan_auta, 'etap', a.etap, 'port_ue', a.port_ue, 'eta', a.eta,
+    'cena', case when a.etap <> 'sprzedane' then a.cena_sprzedazy end,
+    'cena_do_naprawy', case when a.etap <> 'sprzedane' then a.cena_do_naprawy end,
+    'zarezerwowane', a.zarezerwowane, 'sprzedane', a.etap = 'sprzedane',
+    'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'spec', coalesce(a.dane -> 'spec', '{}'),
+    'opis', a.opis_oferty, 'z_usa', coalesce(a.dane ->> 'pochodzenie', 'usa') = 'usa',
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.www_kolejnosc), '[]')
+                from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
+  ) order by a.etap = 'sprzedane', a.data_zakupu desc), '[]')
+  from public.auta a
+  where public.auto_na_stronie(a)
+$$;
