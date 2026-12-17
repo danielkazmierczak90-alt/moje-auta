@@ -57,15 +57,25 @@ try { S.rodzaj = localStorage.getItem('rodzaj') === 'klient' ? 'klient' : 'firma
 const dlaKlienta = a => a.rodzaj === 'klient';
 const autaRodzaju = () => S.auta.filter(a => (a.rodzaj || 'firma') === S.rodzaj);
 
+// Supabase oddaje najwyżej 1000 wierszy naraz (2026-12-17: 1470 zdjęć – brakowało m.in. zdjęć z Atlantic), więc wczytujemy stronami.
+async function wszystkie(zapytanie) {
+  const wynik = [];
+  for (let od = 0; ; od += 1000) {
+    const czesc = await sprawdz(zapytanie().order('id').range(od, od + 999));
+    wynik.push(...czesc);
+    if (czesc.length < 1000) return wynik;
+  }
+}
+
 async function wczytaj() {
   const [auta, koszty, czesci, zdjecia, cennik, ust, dokumenty, zapytania] = await Promise.all([
     sprawdz(sb.from('auta').select('*').order('data_zakupu', { ascending: false })),
-    sprawdz(sb.from('koszty').select('*').order('kolejnosc')),
-    sprawdz(sb.from('czesci').select('*').order('kolejnosc')),
-    sprawdz(sb.from('zdjecia').select('*').order('kolejnosc').order('utworzono')),
+    wszystkie(() => sb.from('koszty').select('*').order('kolejnosc')),
+    wszystkie(() => sb.from('czesci').select('*').order('kolejnosc')),
+    wszystkie(() => sb.from('zdjecia').select('*').order('kolejnosc').order('utworzono')),
     sprawdz(sb.from('cennik_czesci').select('*').order('kolejnosc')),
     sprawdz(sb.from('ustawienia').select('*')),
-    sprawdz(sb.from('dokumenty').select('*').order('utworzono')),
+    wszystkie(() => sb.from('dokumenty').select('*').order('utworzono')),
     sprawdz(sb.from('zapytania').select('*').order('utworzono', { ascending: false }).limit(300)),
   ]);
   Object.assign(S, { auta, koszty, czesci, zdjecia, cennik, dokumenty, zapytania, ust: Object.fromEntries(ust.map(u => [u.klucz, u.wartosc])) });
