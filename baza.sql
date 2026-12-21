@@ -370,3 +370,60 @@ language sql stable security definer set search_path = '' as $$
   from public.auta a
   where public.auto_na_stronie(a)
 $$;
+
+-- ---------- link dla klienta: strona z jego autem (2026-12-21) ----------
+-- fordyzusa.com/moje-auto/#<klient_kod> + PIN podawany klientowi osobno. Strona dostaje tylko transport i zdjęcia – bez kosztów i notatek.
+-- Po dobrym PIN-ie funkcja zakłada sesję na 2 h; zdjęcia podpisuje tylko ktoś, kto wyśle jej token w nagłówku x-klient (polityka zdjecia_klienta).
+-- Limit: 5 błędnych prób na 15 min dla linku albo adresu (skrót IP). Nowy kod w „Moich autach” = stary link przestaje działać.
+alter table public.auta add column if not exists klient_kod text unique;
+alter table public.auta add column if not exists klient_pin text;
+create table if not exists public.klient_proby (czas timestamptz not null default now(), kod text, kto text, ok boolean not null);
+create index if not exists klient_proby_czas on public.klient_proby (czas);
+create table if not exists public.klient_sesje (token text primary key, auto_id uuid not null references public.auta on delete cascade, wygasa timestamptz not null);
+alter table public.klient_proby enable row level security;  -- bez polityk: tylko przez funkcje
+alter table public.klient_sesje enable row level security;
+revoke all on public.klient_proby, public.klient_sesje from anon, authenticated;
+
+create or replace function public.auto_klienta(kod text, pin text) returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  naglowki json := coalesce(nullif(current_setting('request.headers', true), ''), '{}')::json;
+  ip text := coalesce(naglowki ->> 'cf-connecting-ip', split_part(naglowki ->> 'x-forwarded-for', ',', 1), '');
+  nadawca text := md5('fordy:' || trim(ip));
+  a public.auta;
+  sesja text;
+begin
+  if length(coalesce(auto_klienta.kod, '')) not between 16 and 64 then return null; end if;
+  perform pg_advisory_xact_lock(hashtext('auto_klienta'));
+  delete from public.klient_proby p where p.czas < now() - interval '1 day';
+  delete from public.klient_sesje s where s.wygasa < now();
+  if (select count(*) from public.klient_proby p where not p.ok and p.czas > now() - interval '15 minutes'
+      and (p.kod = auto_klienta.kod or (ip <> '' and p.kto = nadawca))) >= 5 then raise exception 'limit'; end if;
+  select * into a from public.auta x where x.klient_kod = auto_klienta.kod;
+  if not found or a.klient_pin is null or a.klient_pin <> coalesce(auto_klienta.pin, '') then
+    insert into public.klient_proby (kod, kto, ok) values (auto_klienta.kod, case when ip <> '' then nadawca end, false);
+    return null;  -- bez wyjątku, żeby próba została zapisana
+  end if;
+  sesja := encode(extensions.gen_random_bytes(24), 'hex');
+  insert into public.klient_sesje values (sesja, a.id, now() + interval '2 hours');
+  return jsonb_build_object(
+    'sesja', sesja, 'nazwa', a.nazwa, 'rok', a.rok, 'vin', a.vin, 'data_zakupu', a.data_zakupu, 'etap', a.etap,
+    'placowka', a.placowka, 'port_usa', a.port_usa, 'port_ue', a.port_ue, 'kontener', a.kontener, 'armator', a.armator,
+    'data_zaladunku', a.data_zaladunku, 'eta', a.eta, 'statek', a.dane -> 'atlantic' ->> 'statek',
+    'etapy', coalesce(a.dane -> 'atlantic' -> 'etapy', '{}'),
+    'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka, 'zrodlo', z.zrodlo)
+                  order by z.zrodlo <> 'aukcja', z.zrodlo, z.kolejnosc, z.utworzono), '[]')
+                from public.zdjecia z where z.auto_id = a.id));
+end $$;
+revoke all on function public.auto_klienta(text, text) from public;
+grant execute on function public.auto_klienta(text, text) to anon, authenticated;
+
+create or replace function public.plik_klienta(sciezka text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.klient_sesje s join public.zdjecia z on z.auto_id = s.auto_id
+                 where s.token = nullif(current_setting('request.headers', true), '')::json ->> 'x-klient'
+                   and s.wygasa > now() and z.sciezka = plik_klienta.sciezka)
+$$;
+drop policy if exists zdjecia_klienta on storage.objects;
+create policy zdjecia_klienta on storage.objects for select to anon
+  using (bucket_id = 'zdjecia' and public.plik_klienta(name));

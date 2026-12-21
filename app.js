@@ -585,9 +585,10 @@ function widokAuta(id) {
           <div><label>Kupione</label><select data-a="rodzaj"><option value="firma">na firmę</option><option value="klient" ${dlaKlienta(a) ? 'selected' : ''}>dla klienta (prywatnie)</option></select></div>
           ${dlaKlienta(a) ? pole('klient', 'Klient (imię, telefon)') : ''}
         </div>
-        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button class="bad" id="usun">Usuń auto</button>
+        <div class="row" style="margin-top:12px"><button class="main" id="oferta" style="${dlaKlienta(a) ? 'display:none' : ''}">Post / oferta na Facebooka</button><button id="linkKlienta" title="Prywatna strona z tym autem dla klienta: etapy transportu i zdjęcia (bez kosztów)">🔗 Link dla klienta</button><button class="bad" id="usun">Usuń auto</button>
           ${dlaKlienta(a) ? '' : `<label class="small" title="Pokazuj auto na stronie dla klientów (bez VIN, lotu i kosztów)"><input type="checkbox" data-a="na_stronie" ${a.na_stronie ? 'checked' : ''}> Na stronie dla klientów</label>
           <label class="small" title="Na stronie auto ma znaczek „Rezerwacja”"><input type="checkbox" data-a="zarezerwowane" ${a.zarezerwowane ? 'checked' : ''}> Zarezerwowane</label>`}</div>
+        <div id="linkBox" class="small" style="margin-top:10px"></div>
       </div>
     </div>
     <div class="box"><h2>Podsumowanie</h2><div class="podsum" id="podsum"></div>
@@ -647,6 +648,8 @@ function widokAuta(id) {
     location.hash = '#/';
   };
   $('#oferta').onclick = () => oknoOferty(a);
+  $('#linkKlienta').onclick = () => linkKlienta(a);
+  if (a.klient_kod) linkKlienta(a);
   if ($('#umowa')) $('#umowa').onchange = async e => {  // sposób sprzedaży zapisany w dane.rozliczenie
     const dane = { ...(a.dane || {}) };
     if (e.target.value === 'brutto') dane.rozliczenie = 'brutto'; else delete dane.rozliczenie;
@@ -670,6 +673,31 @@ function widokAuta(id) {
   odswiezAuto(a);
   rysujZdjecia(a);
   rysujDokumenty(a);
+}
+
+// ---------- link dla klienta: fordyzusa.com/moje-auto/#<kod> + PIN (dane: funkcja auto_klienta w bazie, bez kosztów) ----------
+
+const STRONA_KLIENTA = 'https://fordyzusa.com/moje-auto/#';
+const losowyKod = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const losowyPin = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, '0');
+
+async function linkKlienta(a, nowy = false) {
+  const box = $('#linkBox');
+  if (!a.klient_kod || nowy) await zapiszAuto(a, { klient_kod: losowyKod(), klient_pin: losowyPin() });
+  const link = STRONA_KLIENTA + a.klient_kod;
+  box.innerHTML = `<div class="row" style="align-items:center;gap:8px">
+      <input readonly value="${esc(link)}" style="flex:1;min-width:220px" onclick="this.select()">
+      <button id="kopiujLink">Kopiuj link</button><span>PIN: <b style="font-size:17px;letter-spacing:2px">${esc(a.klient_pin)}</b></span>
+      <a href="${esc(link)}" target="_blank" rel="noopener">otwórz ↗</a>
+      <button id="nowyLink" title="Stary link i PIN przestaną działać">Nowy link</button><button id="wylaczLink" class="bad">Wyłącz</button></div>
+    <div class="muted">Wyślij klientowi link, a PIN podaj osobno (SMS / telefon). Klient widzi etapy transportu, statek, kontener, przypłynięcie i zdjęcia – bez kosztów.</div>`;
+  $('#kopiujLink').onclick = async () => { await navigator.clipboard.writeText(link); info('Skopiowano link'); };
+  $('#nowyLink').onclick = () => confirm('Zrobić nowy link i PIN? Stary link przestanie działać.') && linkKlienta(a, true);
+  $('#wylaczLink').onclick = async () => {
+    if (!confirm('Wyłączyć link? Klient nie otworzy już strony z autem.')) return;
+    await zapiszAuto(a, { klient_kod: null, klient_pin: null });
+    box.innerHTML = '';
+  };
 }
 
 // ---------- dokumenty auta (prywatny kubeł „dokumenty”) ----------
