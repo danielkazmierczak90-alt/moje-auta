@@ -350,6 +350,9 @@ language sql stable security definer set search_path = '' as $$
                    and (public.zdjecie_publiczne(z) or (not z.www_ocenione and z.www_napisy = false)))
 $$;
 
+-- wyposażenie na stronę auta (2026-12-29): tekst, linia kończąca się „:” = grupa, pozostałe = pozycje
+alter table public.auta add column if not exists wyposazenie text;
+
 -- ---------- strona: opis oferty i auta z Europy (2026-12-15) ----------
 -- opis = auta.opis_oferty (kolor, wnętrze, wersja, gwarancja); z_usa = false dla aut kupionych w Europie (dane.pochodzenie = 'eu'):
 -- strona nie pisze wtedy „sprowadzony z USA” i nie pokazuje etapów transportu.
@@ -363,7 +366,7 @@ language sql stable security definer set search_path = '' as $$
     'zarezerwowane', a.zarezerwowane, 'sprzedane', a.etap = 'sprzedane',
     'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
     'spec', coalesce(a.dane -> 'spec', '{}'),
-    'opis', a.opis_oferty, 'z_usa', coalesce(a.dane ->> 'pochodzenie', 'usa') = 'usa',
+    'opis', a.opis_oferty, 'wyposazenie', a.wyposazenie, 'z_usa', coalesce(a.dane ->> 'pochodzenie', 'usa') = 'usa',
     'w_polsce', a.dane ->> 'w_polsce',  -- ręczna data „W Polsce ok.” (nadpisuje ETA z Atlantic + dni z portu)
     'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.www_kolejnosc), '[]')
                 from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))

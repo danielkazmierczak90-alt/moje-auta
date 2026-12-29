@@ -623,7 +623,8 @@ function widokAuta(id) {
       ${pole('nazwa', 'Nazwa')}${pole('vin', 'VIN')}${pole('rok', 'Rocznik', 'number')}${pole('przebieg_km', 'Przebieg (km)', 'number')}
       ${pole('uszkodzenie', 'Uszkodzenie')}${pole('stan_auta', 'Stan (odpala / jeździ)')}${pole('placowka', 'Placówka w USA')}${pole('port_usa', 'Port w USA')}
       ${pole('data_zakupu', 'Data zakupu', 'date')}${pole('link', 'Link do aukcji')}</div>
-      <label style="margin-top:10px">Notatka</label><textarea data-a="notatka" rows="3">${esc(a.notatka || '')}</textarea></div>`);
+      <label style="margin-top:10px">Notatka</label><textarea data-a="notatka" rows="3">${esc(a.notatka || '')}</textarea>
+      ${dlaKlienta(a) ? '' : `<label style="margin-top:10px" title="Okienko „Wyposażenie” na stronie auta. Linia zakończona dwukropkiem = nazwa grupy, pod nią pozycje, po jednej w linii.">Wyposażenie na stronę (grupa zakończona „:”, pod nią pozycje po jednej w linii)</label><textarea data-a="wyposazenie" rows="12" placeholder="Bezpieczeństwo:&#10;asystent martwego pola&#10;kamera cofania&#10;&#10;Komfort:&#10;podgrzewane fotele">${esc(a.wyposazenie || '')}</textarea>`}</div>`);
 
   document.querySelectorAll('[data-a]').forEach(el => el.onchange = async () => {
     const k = el.dataset.a;
