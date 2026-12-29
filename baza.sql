@@ -364,6 +364,7 @@ language sql stable security definer set search_path = '' as $$
     'umowa_ks', coalesce(a.dane ->> 'rozliczenie' = 'brutto', false), 'statek', a.dane -> 'atlantic' ->> 'statek',
     'spec', coalesce(a.dane -> 'spec', '{}'),
     'opis', a.opis_oferty, 'z_usa', coalesce(a.dane ->> 'pochodzenie', 'usa') = 'usa',
+    'w_polsce', a.dane ->> 'w_polsce',  -- ręczna data „W Polsce ok.” (nadpisuje ETA z Atlantic + dni z portu)
     'zdjecia', (select coalesce(jsonb_agg(jsonb_build_object('sciezka', z.sciezka_www, 'zrodlo', z.zrodlo) order by z.www_kolejnosc), '[]')
                 from public.zdjecia z where z.auto_id = a.id and public.zdjecie_publiczne(z))
   ) order by a.etap = 'sprzedane', a.data_zakupu desc), '[]')
