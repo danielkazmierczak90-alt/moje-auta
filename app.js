@@ -92,10 +92,15 @@ function wPln(k, a) {
 }
 // termin płatności: wpisany, a domyślnie: transport – X dni od załadunku (faktura przychodzi po zapakowaniu kontenera),
 // cło/VAT/odprawa – dzień przypłynięcia (faktura od razu po przypłynięciu); bez tych dat terminu jeszcze nie ma
+// auto na firmę przez Rotterdam: w Holandii tylko cło + odprawa, akcyza po przyjeździe do Polski, VAT przy sprzedaży
+const odprawaNl = (k, a) => k.grupa === 'odprawa' && a.rodzaj === 'firma' && a.port_ue === 'ROTTERDAM'
+  ? (k.vat ? 'vat' : /akcyz/i.test(k.nazwa || '') ? 'akcyza' : null) : null;
 const terminLinii = (k, a) => k.termin
   || (k.grupa === 'transport' && a.data_zaladunku ? dodajDni(a.data_zaladunku, Number(S.ust.termin_transport_dni) || 10) : null)
-  || (k.grupa === 'odprawa' ? a.eta : null);
-const opisTerminu = k => k.grupa === 'transport' ? 'po załadunku' : 'przy przypłynięciu';
+  || (odprawaNl(k, a) === 'vat' ? null
+    : odprawaNl(k, a) === 'akcyza' ? (nrEtapu(a.etap) >= nrEtapu('odprawione') ? dzis() : null)
+    : k.grupa === 'odprawa' ? a.eta : null);
+const opisTerminu = (k, a) => k.grupa === 'transport' ? 'po załadunku' : odprawaNl(k, a) === 'akcyza' ? 'po przyjeździe do Polski' : 'przy przypłynięciu';
 
 // auta przeniesione z zeszytu: zysk jak w zeszycie (sprzedaż − koszt, bez przeliczania VAT)
 const historyczne = a => !!(a.dane && a.dane.historyczne);
@@ -829,8 +834,8 @@ function rysujKoszty(a) {
         <td class="n"><input data-p="faktycznie" type="number" step="0.01" value="${esc(k.faktycznie ?? '')}" placeholder="—" style="width:95px"></td>
         <td><select data-p="waluta">${Object.keys(WALUTA).map(x => `<option ${k.waluta === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td>
         <td class="n">${fmt(wPln(k, a))}</td>
-        <td><input data-p="termin" type="date" value="${esc(k.termin || '')}" style="${po ? 'color:var(--bad)' : ''}">${!k.termin && t ? `<div class="muted small" style="${po ? 'color:var(--bad)' : ''}">${opisTerminu(k)}: ${data(t)}</div>`
-          : !k.termin && !k.zaplacono && ['transport', 'odprawa'].includes(k.grupa) ? `<div class="muted small">${k.grupa === 'transport' ? 'termin po wpisaniu daty załadunku' : 'termin po wpisaniu ETA'}</div>` : ''}</td>
+        <td><input data-p="termin" type="date" value="${esc(k.termin || '')}" style="${po ? 'color:var(--bad)' : ''}">${!k.termin && t ? `<div class="muted small" style="${po ? 'color:var(--bad)' : ''}">${opisTerminu(k, a)}: ${data(t)}</div>`
+          : !k.termin && !k.zaplacono && ['transport', 'odprawa'].includes(k.grupa) ? `<div class="muted small">${k.grupa === 'transport' ? 'termin po wpisaniu daty załadunku' : odprawaNl(k, a) === 'vat' ? 'VAT rozliczany przy sprzedaży' : odprawaNl(k, a) === 'akcyza' ? 'termin po przyjeździe do Polski (etap „Odprawione”)' : 'termin po wpisaniu ETA'}</div>` : ''}</td>
         <td><label style="margin:0;white-space:nowrap;color:var(--text)"><input data-p="zaplacono" type="checkbox" ${k.zaplacono ? 'checked' : ''}> ${k.zaplacono ? data(k.zaplacono) : ''}</label></td>
         <td>
           <button class="mini bad" data-usun title="Usuń pozycję">✕</button></td></tr>`;
@@ -1136,7 +1141,7 @@ function widokUstawien() {
       <div><label>Lakiernik: zł za element</label><input data-u="lakier_element" type="number" value="${esc(u.lakier_element)}"></div>
       <div><label>Polerowanie całego auta (zł)</label><input data-u="polerowanie" type="number" value="${esc(u.polerowanie)}"></div>
       <div><label>Termin płatności za transport (dni od załadunku)</label><input data-u="termin_transport_dni" type="number" value="${esc(u.termin_transport_dni)}"></div>
-    </div><p class="muted small">Transport: faktura przychodzi po zapakowaniu auta do kontenera, termin liczony od daty załadunku. Cło, VAT, akcyza i odprawa: termin w dniu przypłynięcia (ETA), bo płacisz od razu po fakturze. Termin wpisany ręcznie przy pozycji ma pierwszeństwo.</p></div>
+    </div><p class="muted small">Transport: faktura przychodzi po zapakowaniu auta do kontenera, termin liczony od daty załadunku. Cło, VAT, akcyza i odprawa: termin w dniu przypłynięcia (ETA), bo płacisz od razu po fakturze. Na firmę przez Rotterdam: w Holandii tylko cło i odprawa, akcyza po przyjeździe do Polski, VAT przy sprzedaży. Termin wpisany ręcznie przy pozycji ma pierwszeństwo.</p></div>
     <div class="box"><h2>Atlantic Express</h2><p class="small">${esc(opisAtlantic().tekst)}</p>
       <p class="muted small">Rozszerzenie co 3 godziny czyta portal spedytora (z Twojej sesji w Chrome) i dopasowuje zamówienia po VIN: wpisuje datę załadunku, przypłynięcie (ETA), kontener, armatora, port i etap, a faktury Atlantic dodaje do kosztów transportu z kwotą i terminem płatności. Wyliczony wcześniej transport jest wtedy oznaczany jako zastąpiony fakturą.</p></div>
     <div class="box"><h2>Cennik części</h2><div class="tab"><table><tr><th>Część</th><th class="n">Cena zł</th><th>Zestaw stały</th><th></th></tr>
